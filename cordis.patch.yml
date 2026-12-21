@@ -1,0 +1,6 @@
+# Vicissitude-Plume bundle: one row owns the Host (and, when implemented, its Web client).
+- insert:
+    - id: elysia-vicissitude-plume
+      name: '@trisetide/vicissitude-plume'
+      config:
+        stateDir: !!js dshHomePath('vicissitude-plume')
