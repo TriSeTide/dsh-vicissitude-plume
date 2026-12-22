@@ -615,9 +615,61 @@ describe('system Git credential-helper sign-in flow', () => {
     await selectValue(typeSelect, 'https')
     expect(fieldInput(container, zh.credentialHost)).toBeDefined()
     await typeInto(fieldInput(container, zh.credentialName), 'No host HTTPS')
+    await typeInto(fieldInput(container, zh.credentialUsername), 'alice')
     await click(buttonsNamed(container, zh.save)[0]!)
     await waitFor(() => container.querySelector('[role="dialog"]') !== null)
     expect(loginCalls).toBe(0)
     expect(container.textContent).toContain(zh.credentialGuideTitle)
+  })
+})
+
+describe('credential username requirement', () => {
+  it('blocks saving HTTPS with an empty username, allows SSH to stay blank, and lets legacy null usernames be filled', async () => {
+    let addCalls = 0
+    let added: { type: string; username: string | null | undefined } | undefined
+    const credentials: CredentialView[] = [{ ...httpsCredential, username: null, host: null, secretSet: false }]
+    const snapshot = (): HostSnapshot => ({ ...emptySnapshot, credentials })
+    const api = stubApi({
+      state: async () => snapshot(),
+      addCredential: async (input) => {
+        addCalls += 1
+        added = { type: input.type, username: input.username }
+        credentials.push({
+          credentialId: 'cred_added', name: input.name, type: input.type, username: input.username ?? null,
+          host: input.host ?? null, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', secretSet: false,
+        })
+        return snapshot()
+      },
+    })
+    const container = await renderSettings(api)
+    await waitFor(() => container.textContent?.includes(httpsCredential.name) ?? false)
+
+    await click(buttonsNamed(container, zh.editRepo)[0]!)
+    const legacyUsername = fieldInput(container, zh.credentialUsername)
+    expect(legacyUsername.value).toBe('')
+    expect(legacyUsername.required).toBe(true)
+    expect(legacyUsername.getAttribute('aria-required')).toBe('true')
+    expect(container.textContent).toContain(zh.credentialUsernameHint)
+    expect(buttonsNamed(container, zh.save)[0]!.disabled).toBe(true)
+    await typeInto(legacyUsername, 'restored-user')
+    expect(buttonsNamed(container, zh.save)[0]!.disabled).toBe(false)
+    await click(buttonsNamed(container, zh.cancel)[0]!)
+
+    await click(buttonsNamed(container, zh.addCredential)[0]!)
+    await typeInto(fieldInput(container, zh.credentialName), 'New HTTPS')
+    expect(buttonsNamed(container, zh.save)[0]!.disabled).toBe(true)
+    expect(fieldInput(container, zh.credentialUsername).required).toBe(true)
+    await click(buttonsNamed(container, zh.save)[0]!)
+    expect(addCalls).toBe(0)
+    await click(buttonsNamed(container, zh.cancel)[0]!)
+
+    await click(buttonsNamed(container, zh.addCredential)[0]!)
+    await typeInto(fieldInput(container, zh.credentialName), 'New SSH')
+    await selectValue(container.querySelector<HTMLSelectElement>('select')!, 'ssh')
+    expect(fieldInput(container, zh.credentialUsername).required).toBe(false)
+    expect(buttonsNamed(container, zh.save)[0]!.disabled).toBe(false)
+    await click(buttonsNamed(container, zh.save)[0]!)
+    await waitFor(() => addCalls === 1)
+    expect(added).toEqual({ type: 'ssh', username: null })
   })
 })

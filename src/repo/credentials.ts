@@ -48,6 +48,14 @@ function loginFailure(code: string, message: string): CredentialLoginOutcome {
   return { ok: false, code, message }
 }
 
+function credentialUsername(input: CredentialInput): string | null {
+  const username = input.username === undefined || input.username === null ? '' : input.username.trim()
+  if (input.type === 'https' && username === '') {
+    throw new WikiError('WIKI_INVALID_INPUT', 'username is required for HTTPS credentials')
+  }
+  return username === '' ? null : username
+}
+
 function parseCredentialFill(output: string): { username: string | undefined; password: string | undefined } {
   let username: string | undefined
   let password: string | undefined
@@ -122,6 +130,7 @@ export class CredentialService {
     const name = input.name.trim()
     if (name === '') throw new WikiError('WIKI_INVALID_INPUT', 'credential name is required')
     if (input.type !== 'https' && input.type !== 'ssh') throw new WikiError('WIKI_INVALID_INPUT', 'credential type must be https or ssh')
+    const username = credentialUsername(input)
     const credentialId = `cred-${randomUUID().replace(/-/g, '').slice(0, 16)}`
     const now = nowIso()
     const host = normalizeCredentialHost(input.host)
@@ -129,7 +138,7 @@ export class CredentialService {
       credentialId,
       name,
       type: input.type,
-      username: input.username === undefined || input.username === null || input.username.trim() === '' ? null : input.username.trim(),
+      username,
       host,
       createdAt: now,
       updatedAt: now,
@@ -142,6 +151,7 @@ export class CredentialService {
     const name = input.name.trim()
     if (name === '') throw new WikiError('WIKI_INVALID_INPUT', 'credential name is required')
     if (input.type !== 'https' && input.type !== 'ssh') throw new WikiError('WIKI_INVALID_INPUT', 'credential type must be https or ssh')
+    const username = credentialUsername(input)
     const host = normalizeCredentialHost(input.host)
     let updated: CredentialMeta | undefined
     await this.store.mutate((draft) => {
@@ -152,7 +162,7 @@ export class CredentialService {
         ...current,
         name,
         type: input.type,
-        username: input.username === undefined || input.username === null || input.username.trim() === '' ? null : input.username.trim(),
+        username,
         host,
         updatedAt: nowIso(),
       }

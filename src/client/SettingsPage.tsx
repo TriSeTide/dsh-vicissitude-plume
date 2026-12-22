@@ -322,6 +322,10 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
   }
   const submitCredential = async (): Promise<void> => {
     if (busy !== undefined || loginBusyId !== null) return
+    if (credentialForm.type === 'https' && credentialForm.username.trim() === '') {
+      setError(t('credentialUsernameRequired'))
+      return
+    }
     const adding = editingCredentialId === null
     const previousIds = new Set((snapshot?.credentials ?? []).map(entry => entry.credentialId))
     const host = credentialForm.type === 'https' && credentialForm.host.trim() !== '' ? credentialForm.host.trim() : null
@@ -504,8 +508,18 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
                   <option value="ssh">{t('credentialSsh')}</option>
                 </select>
               ))}
-              {field(t('credentialUsername'), <input style={inputStyle()} value={credentialForm.username} onChange={event => setCredentialForm({ ...credentialForm, username: event.target.value })} />)}
+              {field(t('credentialUsername'), (
+                <input
+                  style={inputStyle()}
+                  required={credentialForm.type === 'https'}
+                  aria-required={credentialForm.type === 'https' ? true : undefined}
+                  aria-describedby="vicissitude-plume-credential-username-hint"
+                  value={credentialForm.username}
+                  onChange={event => setCredentialForm({ ...credentialForm, username: event.target.value })}
+                />
+              ))}
             </div>
+            <p id="vicissitude-plume-credential-username-hint" style={styles.muted}>{t('credentialUsernameHint')}</p>
             {credentialForm.type === 'https' ? (
               <div style={{ ...styles.field, flex: '1 1 100%' }}>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -521,7 +535,7 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
               </div>
             ) : null}
             <div style={styles.row}>
-              <button type="button" style={buttonStyle()} disabled={credentialBusy || credentialForm.name.trim() === ''} onClick={() => { void submitCredential() }}>{t('save')}</button>
+              <button type="button" style={buttonStyle()} disabled={credentialBusy || credentialForm.name.trim() === '' || (credentialForm.type === 'https' && credentialForm.username.trim() === '')} onClick={() => { void submitCredential() }}>{t('save')}</button>
               <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={resetCredentialForm}>{t('cancel')}</button>
             </div>
           </div>

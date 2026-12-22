@@ -115,6 +115,10 @@ describe('client locale completeness and component smoke rendering', () => {
     }
     expect(zh.navMemory).toBe('Wiki 记忆')
     expect(en.navMemory).toBe('Wiki memory')
+    expect(zh.credentialUsername).toBe('用户名')
+    expect(en.credentialUsername).toBe('Username')
+    expect(zh.credentialUsername).not.toContain('可选')
+    expect(zh.credentialUsernameHint).toContain('HTTPS 必填')
   })
 
   it('renders the picker, settings page and browser page without throwing on server render', () => {

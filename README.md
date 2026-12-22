@@ -53,6 +53,7 @@ Vicissitude-Plume（渡尘之羽）是一个独立可安装的 DSH 插件：用�
 - 插件自带状态位于 `dshHomePath('vicissitude-plume')`（通过 bundle 配置 `stateDir` 传入）：`repositories.json`、`credentials.json`、`session-bindings.json`、`workspace-defaults.json`。这些文件都不含明文访问令牌或密码；遗留的 `git-identity.json` 不读取、不改写。
 - 每个 Wiki 仓库根目录包含 `llm-wiki.json`（`{ "format": "llm-wiki", "version": 1 }`）、`.gitignore`（排除 `.cache/`）、`wiki/**.md`、可选 `sources/` 与 `raw/`；`.cache/` 通过 `.gitignore` 与 `.git/info/exclude` 排除。
 - 凭据条目不区分仓库绑定；一个条目可被多个仓库引用，也可各自独立。HTTPS 凭据元数据可保存可选的 `host`（域名或 host:port）；访问令牌/密码通过 DSH credential record（scope `vicissitude-plume`）保存，宿主可通过 `loginCredential` 让系统 Git 凭据助手登录并把返回的令牌写入 DSH 凭据服务，不向 Client 返回密码。SSH 使用系统 ssh-agent/known keys。远程 URL 中禁止写密码，显示和错误信息会脱敏账号段。
+- HTTPS 凭据的 `username` 必填（Host 校验与 Client 表单禁用空用户名保存，表单显示 required 与“HTTPS 必填；SSH 可留空。”提示）；SSH 可留空。旧数据的 `username=null` 仍可读取和显示，但编辑 HTTPS 重新保存时需补用户名。
 - 不保存固定的 Git 提交身份，也没有身份字段或 RPC；提交作者/提交者使用仓库自身的 Git 配置（`user.name` / `user.email`），push 仍使用所选 Git 凭据。
 
 ## 使用
@@ -74,7 +75,7 @@ Vicissitude-Plume（渡尘之羽）是一个独立可安装的 DSH 插件：用�
 - Host 入口：`src/index.ts`（`name`、`inject: ['tools']`、`Config`、`apply`）。
 - Host 模块：`src/state.ts`、`src/repo/*`、`src/session/*`、`src/wiki/*`、`src/service.ts`、`src/tools.ts`。
 - Client：`src/client/index.ts`、`api.ts`、`locales.ts`、`RepoPicker.tsx`、`WikiIcon.tsx`、`SettingsPage.tsx`、`WikiBrowserPage.tsx`（共享平台模块 `@deepseek-ai/dsh-client-ui-primitives` 的 `Menu` / `MarkdownText`）；`tsdown` 使用随包的 DSH Client closure factory 预设（`build/`）产出 `lib/client.js`。
-- 测试：`tests/*.spec.ts` 使用真实 Git 仓库/裸远程仓库、真实状态文件、真实 DSH ToolsService/AgentLoop（testkit）与 Cordis Context；覆盖初始化、拒绝兼容性、`stateDir` 位于父 Git 工作树时的远程/本地初始化、首次自动 push 被拒后保留本地提交并标记待同步、凭据不落盘、自动 push/失败/分叉、master 分支识别、自动补 `.gitignore`、提交使用仓库 Git 配置且忽略 legacy `git-identity.json`、旧会话不继承与新会话继承、真实会话限制/外部 mask 交集、真实执行全部 5 个工具、工具中文名接入、提交幂等/冲突/旧版/归档恢复、update-ref 前后崩溃/recovery/竞态不覆盖、CAS、来源与 lint、缓存删除/损坏重建、Client RPC 映射与真实 Connection 响应解析、槽位注册（hero.options + header.utilities、无 input.left、main + sidebar 同 id）、RepoPicker 菜单交互、Wiki 浏览自动加载/竞态/搜索、locale 完整性、服务端渲染冒烟、jsdom 无障碍教程弹窗/自动打开/表单失败保留输入与错误码消息展示；Host 用临时 `GIT_CONFIG_GLOBAL` 与 fake `credential.helper` 测试 `loginCredential` 的成功保存、失败保留、host 校验和旧凭据无 host 兼容，快照不泄密。
+- 测试：`tests/*.spec.ts` 使用真实 Git 仓库/裸远程仓库、真实状态文件、真实 DSH ToolsService/AgentLoop（testkit）与 Cordis Context；覆盖初始化、拒绝兼容性、`stateDir` 位于父 Git 工作树时的远程/本地初始化、首次自动 push 被拒后保留本地提交并标记待同步、凭据不落盘、自动 push/失败/分叉、master 分支识别、自动补 `.gitignore`、提交使用仓库 Git 配置且忽略 legacy `git-identity.json`、旧会话不继承与新会话继承、真实会话限制/外部 mask 交集、真实执行全部 5 个工具、工具中文名接入、提交幂等/冲突/旧版/归档恢复、update-ref 前后崩溃/recovery/竞态不覆盖、CAS、来源与 lint、缓存删除/损坏重建、Client RPC 映射与真实 Connection 响应解析、槽位注册（hero.options + header.utilities、无 input.left、main + sidebar 同 id）、RepoPicker 菜单交互、Wiki 浏览自动加载/竞态/搜索、locale 完整性、服务端渲染冒烟、jsdom 无障碍教程弹窗/自动打开/表单失败保留输入与错误码消息展示；Host 用临时 `GIT_CONFIG_GLOBAL` 与 fake `credential.helper` 测试 `loginCredential` 的成功保存、失败保留、host 校验和旧凭据无 host 兼容，快照不泄密。 另覆盖 HTTPS username 必填、SSH 可空与旧 username=null 兼容。
 
 ```sh
 pnpm run typecheck

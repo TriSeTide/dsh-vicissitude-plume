@@ -154,10 +154,10 @@ describe('system Git credential-helper sign-in through loginCredential RPC', () 
   it('returns structured failures for missing host, SSH credentials, and unknown ids without dropping records', async () => {
     const { service } = await setup()
     await expect(service.addCredential({
-      name: 'Bad host', type: 'https', host: 'http://github.com',
+      name: 'Bad host', type: 'https', username: 'alice', host: 'http://github.com',
     })).rejects.toMatchObject({ code: 'vicissitudePlume/WIKI_INVALID_INPUT' })
 
-    const noHost = await service.addCredential({ name: 'No host', type: 'https' })
+    const noHost = await service.addCredential({ name: 'No host', type: 'https', username: 'alice' })
     const noHostId = noHost.credentials[0]!.credentialId
     const missingHost = await service.loginCredential(noHostId)
     expect(missingHost.ok).toBe(false)
@@ -166,6 +166,7 @@ describe('system Git credential-helper sign-in through loginCredential RPC', () 
     expect(missingHost.snapshot.credentials.some(entry => entry.credentialId === noHostId)).toBe(true)
 
     const ssh = await service.addCredential({ name: 'SSH', type: 'ssh', host: 'github.com' })
+    expect(ssh.credentials.find(entry => entry.name === 'SSH')?.username).toBeNull()
     const sshId = ssh.credentials.find(entry => entry.name === 'SSH')!.credentialId
     const sshLogin = await service.loginCredential(sshId)
     expect(sshLogin.ok).toBe(false)
@@ -177,13 +178,28 @@ describe('system Git credential-helper sign-in through loginCredential RPC', () 
     expect(unknown.code).toBe('WIKI_CREDENTIAL_NOT_FOUND')
   })
 
+  it('requires a non-empty username for HTTPS create/update but allows SSH', async () => {
+    const { service } = await setup()
+    await expect(service.addCredential({ name: 'No username', type: 'https' }))
+      .rejects.toMatchObject({ code: 'vicissitudePlume/WIKI_INVALID_INPUT' })
+    await expect(service.addCredential({ name: 'Blank username', type: 'https', username: '   ' }))
+      .rejects.toMatchObject({ code: 'vicissitudePlume/WIKI_INVALID_INPUT' })
+    const https = await service.addCredential({ name: 'HTTPS with username', type: 'https', username: 'alice' })
+    const id = https.credentials.find(entry => entry.name === 'HTTPS with username')!.credentialId
+    await expect(service.updateCredential({ credentialId: id, name: 'HTTPS with username', type: 'https', username: '' }))
+      .rejects.toMatchObject({ code: 'vicissitudePlume/WIKI_INVALID_INPUT' })
+    expect((await service.state()).credentials.find(entry => entry.credentialId === id)?.username).toBe('alice')
+    const ssh = await service.addCredential({ name: 'SSH no username', type: 'ssh' })
+    expect(ssh.credentials.find(entry => entry.name === 'SSH no username')?.username).toBeNull()
+  })
+
   it('normalizes legacy credentials without a host to null and lets an edit fill the host', async () => {
     const h = await createHarness()
     onTestFinished(h.cleanup)
     await writeFile(join(h.stateDir, 'credentials.json'), JSON.stringify({
       version: 1,
       credentials: [{
-        credentialId: 'cred_legacy', name: 'Legacy HTTPS', type: 'https', username: 'legacy',
+        credentialId: 'cred_legacy', name: 'Legacy HTTPS', type: 'https',
         createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
       }],
     }), 'utf8')
@@ -194,11 +210,15 @@ describe('system Git credential-helper sign-in through loginCredential RPC', () 
     await service.store.ready
     const snapshot = await service.state()
     expect(snapshot.credentials[0]?.host).toBeNull()
+    expect(snapshot.credentials[0]?.username).toBeNull()
     expect(JSON.stringify(snapshot)).not.toContain('"secret"')
     const noHostLogin = await service.loginCredential('cred_legacy')
     expect(noHostLogin.ok).toBe(false)
     expect(noHostLogin.code).toBe('WIKI_INVALID_INPUT')
 
+    await expect(service.updateCredential({
+      credentialId: 'cred_legacy', name: 'Legacy HTTPS', type: 'https', host: 'github.com',
+    })).rejects.toMatchObject({ code: 'vicissitudePlume/WIKI_INVALID_INPUT' })
     const edited = await service.updateCredential({
       credentialId: 'cred_legacy', name: 'Legacy HTTPS', type: 'https', username: 'legacy', host: 'https://github.com/org/repo.git',
     })
