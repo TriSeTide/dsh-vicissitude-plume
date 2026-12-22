@@ -30,6 +30,13 @@ export interface HostSnapshot {
   readonly stateDir: string
 }
 
+export interface CredentialLoginResult {
+  readonly ok: boolean
+  readonly message: string
+  readonly code?: string
+  readonly snapshot: HostSnapshot
+}
+
 export interface PickerSnapshot {
   readonly sessionId: string
   readonly repoId: string | null
@@ -268,6 +275,26 @@ export class VicissitudePlumeService extends TypertRemoteService {
       await this.credentials.delete(nonEmptyString(credentialId, 'credentialId'))
       this.emitChange('credential-deleted')
       return await this.snapshot()
+    } catch (error: unknown) { fail(error) }
+  }
+
+  /**
+   * Ask the system Git credential helper (GUI or terminal prompt as configured
+   * by Git) to sign in for an HTTPS credential, then persist only its username
+   * and token through the DSH credentials service.
+   */
+  @Remote('loginCredential')
+  async loginCredential(credentialId: string): Promise<CredentialLoginResult> {
+    try {
+      const id = nonEmptyString(credentialId, 'credentialId')
+      const outcome = await this.credentials.loginWithSystemGit(id, this.config.stateDir, this.lifetime.signal)
+      if (outcome.ok) this.emitChange('credential-logged-in', { credentialId: id })
+      return {
+        ok: outcome.ok,
+        message: outcome.message,
+        ...(outcome.code === undefined ? {} : { code: outcome.code }),
+        snapshot: await this.snapshot(),
+      }
     } catch (error: unknown) { fail(error) }
   }
 

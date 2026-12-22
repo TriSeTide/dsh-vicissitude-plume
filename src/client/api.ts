@@ -45,6 +45,7 @@ export interface CredentialView {
   readonly name: string
   readonly type: 'https' | 'ssh'
   readonly username: string | null
+  readonly host: string | null
   readonly createdAt: string
   readonly updatedAt: string
   readonly secretSet: boolean
@@ -62,6 +63,12 @@ export interface PickerSnapshot {
   readonly repos: readonly RepoView[]
 }
 export interface ConnectionTestResult { readonly ok: boolean; readonly message: string; readonly code?: string }
+export interface CredentialLoginResult {
+  readonly ok: boolean
+  readonly message: string
+  readonly code?: string
+  readonly snapshot: HostSnapshot
+}
 export interface PageSummary {
   readonly pageId: string; readonly path: string; readonly title: string; readonly kind: string | null;
   readonly status: string; readonly revision: string; readonly aliases: readonly string[]; readonly sources: readonly string[]
@@ -118,7 +125,7 @@ export interface RepositoryInputDraft {
 export interface RepositoryPatchDraft {
   readonly name?: string; readonly branch?: string; readonly credentialRef?: string | null; readonly autoPush?: boolean
 }
-export interface CredentialDraft { readonly name: string; readonly type: 'https' | 'ssh'; readonly username?: string | null }
+export interface CredentialDraft { readonly name: string; readonly type: 'https' | 'ssh'; readonly username?: string | null; readonly host?: string | null }
 
 export class VicissitudePlumeRemoteError extends Error {
   constructor(readonly code: string, message: string) {
@@ -134,6 +141,7 @@ export const ENDPOINTS = {
   addCredential: 'vicissitudePlume/addCredential', updateCredential: 'vicissitudePlume/updateCredential',
   setCredentialSecret: 'vicissitudePlume/setCredentialSecret', clearCredentialSecret: 'vicissitudePlume/clearCredentialSecret',
   deleteCredential: 'vicissitudePlume/deleteCredential',
+  loginCredential: 'vicissitudePlume/loginCredential',
   getSessionRepo: 'vicissitudePlume/getSessionRepo', setSessionRepo: 'vicissitudePlume/setSessionRepo',
   browse: 'vicissitudePlume/browse', browserSearch: 'vicissitudePlume/browserSearch',
   browserRead: 'vicissitudePlume/browserRead', browserHistory: 'vicissitudePlume/browserHistory', browserLint: 'vicissitudePlume/browserLint',
@@ -147,7 +155,12 @@ export function normalizeSnapshot(value: unknown): HostSnapshot {
   const raw = recordOf(value)
   return {
     repos: Array.isArray(raw['repos']) ? raw['repos'] as RepoView[] : [],
-    credentials: Array.isArray(raw['credentials']) ? raw['credentials'] as CredentialView[] : [],
+    credentials: Array.isArray(raw['credentials'])
+      ? (raw['credentials'] as CredentialView[]).map(entry => ({
+          ...entry,
+          host: typeof entry.host === 'string' ? entry.host : null,
+        }))
+      : [],
     stateDir: typeof raw['stateDir'] === 'string' ? raw['stateDir'] : '',
   }
 }
@@ -176,6 +189,7 @@ export interface VicissitudePlumeApi {
   setCredentialSecret(credentialId: string, secret: string, signal: AbortSignal): Promise<HostSnapshot>
   clearCredentialSecret(credentialId: string, signal: AbortSignal): Promise<HostSnapshot>
   deleteCredential(credentialId: string, signal: AbortSignal): Promise<HostSnapshot>
+  loginCredential(credentialId: string, signal: AbortSignal): Promise<CredentialLoginResult>
   getSessionRepo(sessionId: string, signal: AbortSignal): Promise<PickerSnapshot>
   setSessionRepo(sessionId: string, repoId: string | null, signal: AbortSignal): Promise<PickerSnapshot>
   browse(repoId: string, includeArchived: boolean, signal: AbortSignal): Promise<BrowseResult>
@@ -208,6 +222,15 @@ export function createVicissitudePlumeApi(rpc: Pick<ClientConnectionRpc, 'call'>
     setCredentialSecret: async (credentialId, secret, signal) => snapshot(ENDPOINTS.setCredentialSecret, { input: { credentialId, secret } }, signal),
     clearCredentialSecret: async (credentialId, signal) => snapshot(ENDPOINTS.clearCredentialSecret, { credentialId }, signal),
     deleteCredential: async (credentialId, signal) => snapshot(ENDPOINTS.deleteCredential, { credentialId }, signal),
+    loginCredential: async (credentialId, signal) => {
+      const raw = recordOf(await invoke(ENDPOINTS.loginCredential, { credentialId }, signal))
+      return {
+        ok: raw['ok'] === true,
+        message: typeof raw['message'] === 'string' ? raw['message'] : '',
+        ...(typeof raw['code'] === 'string' ? { code: raw['code'] } : {}),
+        snapshot: normalizeSnapshot(raw['snapshot']),
+      }
+    },
     getSessionRepo: async (sessionId, signal) => normalizePicker(await invoke(ENDPOINTS.getSessionRepo, { sessionId }, signal)),
     setSessionRepo: async (sessionId, repoId, signal) => normalizePicker(await invoke(ENDPOINTS.setSessionRepo, { input: { sessionId, repoId } }, signal)),
     browse: async (repoId, includeArchived, signal) => {

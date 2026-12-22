@@ -45,6 +45,7 @@ describe('vicissitudePlume client RPC adapter', () => {
     await api.setCredentialSecret('cred_1', 's3cret', signal)
     await api.clearCredentialSecret('cred_1', signal)
     await api.deleteCredential('cred_1', signal)
+    await api.loginCredential('cred_1', signal)
     await api.getSessionRepo('s1', signal)
     await api.setSessionRepo('s1', 'repo_1', signal)
     await api.browse('repo_1', true, signal)
@@ -56,14 +57,34 @@ describe('vicissitudePlume client RPC adapter', () => {
       ENDPOINTS.state, ENDPOINTS.addRepo, ENDPOINTS.updateRepo, ENDPOINTS.deleteRepo, ENDPOINTS.retrySync,
       ENDPOINTS.testConnection, ENDPOINTS.testRepo, ENDPOINTS.addCredential, ENDPOINTS.updateCredential,
       ENDPOINTS.setCredentialSecret, ENDPOINTS.clearCredentialSecret, ENDPOINTS.deleteCredential,
-      ENDPOINTS.getSessionRepo, ENDPOINTS.setSessionRepo, ENDPOINTS.browse,
+      ENDPOINTS.loginCredential, ENDPOINTS.getSessionRepo, ENDPOINTS.setSessionRepo, ENDPOINTS.browse,
       ENDPOINTS.browserSearch, ENDPOINTS.browserRead, ENDPOINTS.browserHistory, ENDPOINTS.browserLint,
     ])
     expect(calls[1]?.payload).toEqual({ args: { input: { name: 'N', location: '/tmp/x' } } })
     expect(calls[3]?.payload).toEqual({ args: { repoId: 'repo_1' } })
-    expect(calls[12]?.payload).toEqual({ args: { sessionId: 's1' } })
-    expect(calls[13]?.payload).toEqual({ args: { input: { sessionId: 's1', repoId: 'repo_1' } } })
-    expect(calls[18]?.payload).toEqual({ args: { input: { repoId: 'repo_1' } } })
+    expect(calls[12]?.payload).toEqual({ args: { credentialId: 'cred_1' } })
+    expect(calls[13]?.payload).toEqual({ args: { sessionId: 's1' } })
+    expect(calls[14]?.payload).toEqual({ args: { input: { sessionId: 's1', repoId: 'repo_1' } } })
+    expect(calls[19]?.payload).toEqual({ args: { input: { repoId: 'repo_1' } } })
+  })
+
+  it('normalizes loginCredential results and snapshots', async () => {
+    const calls: { endpoint: string; payload: unknown }[] = []
+    const rpc: Rpc = {
+      call: async (_channel, endpoint, payload) => {
+        calls.push({ endpoint, payload })
+        return {
+          ok: true as const,
+          value: { ok: false, message: 'helper failed', code: 'WIKI_AUTH_FAILED', snapshot: { repos: [], credentials: [], stateDir: '/tmp/state' } },
+        }
+      },
+    }
+    const result = await createVicissitudePlumeApi(rpc).loginCredential('cred_1', new AbortController().signal)
+    expect(calls).toEqual([{ endpoint: ENDPOINTS.loginCredential, payload: { args: { credentialId: 'cred_1' } } }])
+    expect(result).toEqual({
+      ok: false, message: 'helper failed', code: 'WIKI_AUTH_FAILED',
+      snapshot: { repos: [], credentials: [], stateDir: '/tmp/state' },
+    })
   })
 
   it('surfaces Host error codes as VicissitudePlumeRemoteError', async () => {

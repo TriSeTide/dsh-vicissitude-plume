@@ -6,12 +6,16 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { credentialKey } from '@deepseek-ai/dsh-credentials'
 import type { CredentialKey, CredentialRecord } from '@deepseek-ai/dsh-credentials/types'
-import { WikiError } from '../errors.ts'
+import { WikiError, errorCode, errorMessage } from '../errors.ts'
 import { nowIso, type StateStore } from '../state.ts'
 import type { CredentialMeta, CredentialView } from '../types.ts'
+import { redactText, runGit } from './git.ts'
+import { normalizeCredentialHost } from './host.ts'
 
 export const CREDENTIAL_SCOPE = 'vicissitude-plume'
 
@@ -29,6 +33,33 @@ export interface CredentialInput {
   readonly name: string
   readonly type: 'https' | 'ssh'
   readonly username?: string | null
+  /** Optional Git server hostname or https URL; normalized before storage. */
+  readonly host?: string | null
+}
+
+/** Result of one system Git credential-helper sign-in attempt. */
+export interface CredentialLoginOutcome {
+  readonly ok: boolean
+  readonly message: string
+  readonly code?: string
+}
+
+function loginFailure(code: string, message: string): CredentialLoginOutcome {
+  return { ok: false, code, message }
+}
+
+function parseCredentialFill(output: string): { username: string | undefined; password: string | undefined } {
+  let username: string | undefined
+  let password: string | undefined
+  for (const line of output.split(/\r?\n/)) {
+    const separator = line.indexOf('=')
+    if (separator <= 0) continue
+    const key = line.slice(0, separator)
+    const value = line.slice(separator + 1)
+    if (key === 'username') username = value
+    else if (key === 'password') password = value
+  }
+  return { username, password }
 }
 
 function parseSecret(record: CredentialRecord | undefined): string | undefined {
@@ -93,11 +124,13 @@ export class CredentialService {
     if (input.type !== 'https' && input.type !== 'ssh') throw new WikiError('WIKI_INVALID_INPUT', 'credential type must be https or ssh')
     const credentialId = `cred-${randomUUID().replace(/-/g, '').slice(0, 16)}`
     const now = nowIso()
+    const host = normalizeCredentialHost(input.host)
     const meta: CredentialMeta = {
       credentialId,
       name,
       type: input.type,
       username: input.username === undefined || input.username === null || input.username.trim() === '' ? null : input.username.trim(),
+      host,
       createdAt: now,
       updatedAt: now,
     }
@@ -109,6 +142,7 @@ export class CredentialService {
     const name = input.name.trim()
     if (name === '') throw new WikiError('WIKI_INVALID_INPUT', 'credential name is required')
     if (input.type !== 'https' && input.type !== 'ssh') throw new WikiError('WIKI_INVALID_INPUT', 'credential type must be https or ssh')
+    const host = normalizeCredentialHost(input.host)
     let updated: CredentialMeta | undefined
     await this.store.mutate((draft) => {
       const index = draft.credentials.findIndex(entry => entry.credentialId === credentialId)
@@ -119,6 +153,7 @@ export class CredentialService {
         name,
         type: input.type,
         username: input.username === undefined || input.username === null || input.username.trim() === '' ? null : input.username.trim(),
+        host,
         updatedAt: nowIso(),
       }
       draft.credentials[index] = updated
@@ -170,5 +205,72 @@ export class CredentialService {
     const secret = await this.readSecret(credentialRef)
     if (secret === undefined) return undefined
     return { username: meta.username ?? 'git', secret }
+  }
+
+  private async storeSystemLogin(credentialId: string, username: string | null, secret: string): Promise<void> {
+    await this.setSecret(credentialId, secret)
+    const nextUsername = username === null ? '' : username.trim()
+    if (nextUsername === '') return
+    const state = await this.store.read()
+    const current = state.credentials.find(entry => entry.credentialId === credentialId)
+    if (current === undefined || current.username === nextUsername) return
+    await this.store.mutate((draft) => {
+      const index = draft.credentials.findIndex(entry => entry.credentialId === credentialId)
+      if (index === -1) return
+      const entry = draft.credentials[index]!
+      draft.credentials[index] = { ...entry, username: nextUsername, updatedAt: nowIso() }
+    })
+  }
+
+  /**
+   * Try the system Git credential helper (GUI/terminal as configured by Git)
+   * for an HTTPS credential and store the returned token through the DSH
+   * credentials service. Never returns or logs the password.
+   */
+  async loginWithSystemGit(credentialId: string, stateDir: string, signal?: AbortSignal): Promise<CredentialLoginOutcome> {
+    try {
+      const state = await this.store.read()
+      const meta = state.credentials.find(entry => entry.credentialId === credentialId)
+      if (meta === undefined) return loginFailure('WIKI_CREDENTIAL_NOT_FOUND', `credential not found: ${credentialId}`)
+      if (meta.type !== 'https') {
+        return loginFailure('WIKI_INVALID_INPUT', 'system Git login is only available for HTTPS credentials; SSH uses ssh-agent')
+      }
+      if (meta.host === null || meta.host.trim() === '') {
+        return loginFailure('WIKI_INVALID_INPUT', 'Git server address is required for system Git login; edit the credential and fill it in first')
+      }
+      let host: string
+      try {
+        host = normalizeCredentialHost(meta.host) ?? ''
+      } catch (error: unknown) {
+        return loginFailure(errorCode(error), errorMessage(error))
+      }
+      if (host === '') return loginFailure('WIKI_INVALID_INPUT', 'Git server address is required for system Git login')
+      // Use a private directory and stop repository discovery before the
+      // plugin stateDir: a parent worktree's local config must not decide
+      // which credential helper runs.
+      const loginDir = join(stateDir, 'git-login')
+      await mkdir(loginDir, { recursive: true, mode: 0o700 })
+      const request = ['protocol=https', `host=${host}`]
+      if (meta.username !== null && meta.username.trim() !== '') request.push(`username=${meta.username.trim()}`)
+      const result = await runGit(['credential', 'fill'], {
+        cwd: loginDir,
+        input: [...request, '', ''].join('\n'),
+        timeoutMs: 120_000,
+        env: {
+          GIT_TERMINAL_PROMPT: '1',
+          GCM_INTERACTIVE: 'always',
+          GIT_CEILING_DIRECTORIES: stateDir,
+        },
+        ...(signal === undefined ? {} : { signal }),
+      })
+      const parsed = parseCredentialFill(result.stdout.toString('utf8'))
+      if (parsed.password === undefined || parsed.password === '') {
+        return loginFailure('WIKI_AUTH_FAILED', 'system Git credential helper did not provide an access token')
+      }
+      await this.storeSystemLogin(credentialId, parsed.username ?? null, parsed.password)
+      return { ok: true, message: 'system Git login completed; the credential was saved' }
+    } catch (error: unknown) {
+      return loginFailure(errorCode(error), redactText(errorMessage(error)))
+    }
   }
 }

@@ -24,6 +24,12 @@ export interface HostSnapshot {
     readonly credentials: readonly CredentialView[];
     readonly stateDir: string;
 }
+export interface CredentialLoginResult {
+    readonly ok: boolean;
+    readonly message: string;
+    readonly code?: string;
+    readonly snapshot: HostSnapshot;
+}
 export interface PickerSnapshot {
     readonly sessionId: string;
     readonly repoId: string | null;
@@ -93,6 +99,12 @@ export declare class VicissitudePlumeService extends TypertRemoteService {
     clearCredentialSecret(credentialId: string): Promise<HostSnapshot>;
     /** Delete an unreferenced credential profile and its stored secret. */
     deleteCredential(credentialId: string): Promise<HostSnapshot>;
+    /**
+     * Ask the system Git credential helper (GUI or terminal prompt as configured
+     * by Git) to sign in for an HTTPS credential, then persist only its username
+     * and token through the DSH credentials service.
+     */
+    loginCredential(credentialId: string): Promise<CredentialLoginResult>;
     /** Resolve a Session's selected repository, inheriting the workspace default when new. */
     getSessionRepo(sessionId: string): Promise<PickerSnapshot>;
     /** Change one Session's repository and update the workspace default; null means no Wiki. */

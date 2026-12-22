@@ -55,8 +55,8 @@ interface RepoFormState {
   name: string; location: string; branch: string; credentialRef: string; autoPush: boolean;
 }
 const emptyRepoForm: RepoFormState = { name: '', location: '', branch: '', credentialRef: '', autoPush: true }
-interface CredentialFormState { name: string; type: 'https' | 'ssh'; username: string }
-const emptyCredentialForm: CredentialFormState = { name: '', type: 'https', username: '' }
+interface CredentialFormState { name: string; type: 'https' | 'ssh'; username: string; host: string }
+const emptyCredentialForm: CredentialFormState = { name: '', type: 'https', username: '', host: '' }
 
 function inputStyle(): CSSProperties { return styles.input! }
 function buttonStyle(): CSSProperties { return styles.button! }
@@ -200,7 +200,9 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
   const [showCredentialGuide, setShowCredentialGuide] = useState(false)
   const [secretEditorId, setSecretEditorId] = useState<string | null>(null)
   const [secretValue, setSecretValue] = useState('')
+  const [loginBusyId, setLoginBusyId] = useState<string | null>(null)
   const mounted = useRef(true)
+  const loginBusyRef = useRef(false)
 
   const apply = useCallback((next: HostSnapshot): void => {
     setSnapshot(next)
@@ -235,8 +237,8 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
     }
   }, [load])
 
-  const run = async (label: string, task: () => Promise<HostSnapshot>, done: VicissitudePlumeLocaleKey): Promise<boolean> => {
-    if (busy !== undefined) return false
+  const run = async (label: string, task: () => Promise<HostSnapshot>, done: VicissitudePlumeLocaleKey): Promise<HostSnapshot | undefined> => {
+    if (busy !== undefined) return undefined
     setBusy(label)
     setError(undefined)
     setNotice(undefined)
@@ -245,12 +247,39 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
       apply(next)
       setNotice(t(done))
       notifyChanged()
-      return true
+      return next
     } catch (cause: unknown) {
       setError(messageOf(cause))
-      return false
+      return undefined
     } finally {
       setBusy(undefined)
+    }
+  }
+
+  const requestSystemLogin = async (credential: CredentialView): Promise<void> => {
+    if (loginBusyRef.current || busy !== undefined) return
+    loginBusyRef.current = true
+    setLoginBusyId(credential.credentialId)
+    setError(undefined)
+    setNotice(undefined)
+    try {
+      const result = await api.loginCredential(credential.credentialId, new AbortController().signal)
+      if (!mounted.current) return
+      apply(result.snapshot)
+      if (result.ok) {
+        setNotice(t('loginSucceeded'))
+        notifyChanged()
+      } else {
+        setError(result.message === '' ? t('loginFailed') : result.message)
+        setShowCredentialGuide(true)
+      }
+    } catch (cause: unknown) {
+      if (!mounted.current) return
+      setError(messageOf(cause))
+      setShowCredentialGuide(true)
+    } finally {
+      loginBusyRef.current = false
+      if (mounted.current) setLoginBusyId(null)
     }
   }
 
@@ -283,7 +312,7 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
     const ok = editingRepoId === null
       ? await run('repo', () => api.addRepo({ ...common, location: repoForm.location.trim() }, new AbortController().signal), 'addRepoDone')
       : await run('repo', () => api.updateRepo(editingRepoId, { name: common.name, ...(common.branch === undefined ? {} : { branch: common.branch }), credentialRef: common.credentialRef, autoPush: common.autoPush }, new AbortController().signal), 'repoUpdated')
-    if (ok) resetRepoForm()
+    if (ok !== undefined) resetRepoForm()
   }
 
   const resetCredentialForm = (): void => {
@@ -292,15 +321,25 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
     setCredentialForm(emptyCredentialForm)
   }
   const submitCredential = async (): Promise<void> => {
-    if (busy !== undefined) return
+    if (busy !== undefined || loginBusyId !== null) return
     const adding = editingCredentialId === null
-    const draft: CredentialDraft = { name: credentialForm.name.trim(), type: credentialForm.type, username: credentialForm.username.trim() === '' ? null : credentialForm.username.trim() }
-    const ok = adding
+    const previousIds = new Set((snapshot?.credentials ?? []).map(entry => entry.credentialId))
+    const host = credentialForm.type === 'https' && credentialForm.host.trim() !== '' ? credentialForm.host.trim() : null
+    const draft: CredentialDraft = {
+      name: credentialForm.name.trim(), type: credentialForm.type,
+      username: credentialForm.username.trim() === '' ? null : credentialForm.username.trim(),
+      host,
+    }
+    const next = adding
       ? await run('credential', () => api.addCredential(draft, new AbortController().signal), 'credentialAdded')
       : await run('credential', () => api.updateCredential(editingCredentialId, draft, new AbortController().signal), 'credentialUpdated')
-    if (ok) {
-      resetCredentialForm()
-      if (adding) setShowCredentialGuide(true)
+    if (next === undefined) return
+    resetCredentialForm()
+    if (!adding) return
+    const created = next.credentials.find(entry => !previousIds.has(entry.credentialId))
+    if (draft.type === 'https') {
+      if (host !== null && created !== undefined) void requestSystemLogin(created)
+      else setShowCredentialGuide(true)
     }
   }
 
@@ -310,6 +349,7 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
   }
 
   if (loading && snapshot === undefined) return <div style={styles.muted}>{t('loading')}</div>
+  const credentialBusy = busy !== undefined || loginBusyId !== null
 
   return (
     <div style={styles.shell}>
@@ -318,7 +358,12 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
         <div><h2 style={styles.title}>{t('title')}</h2><p style={styles.muted}>{t('subtitle')}</p></div>
         <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={() => { void load() }}>{t('refresh')}</button>
       </div>
-      {error === undefined ? null : <div style={styles.error}>{t('actionFailed')}: {error}</div>}
+      {error === undefined ? null : <div role="alert" style={styles.error}>{t('actionFailed')}: {error}</div>}
+      {loginBusyId === null ? null : (
+        <div role="status" aria-live="polite" aria-busy="true" style={styles.notice}>
+          <span style={styles.buttonBusy}><Spinner />{t('loginPending')}</span>
+        </div>
+      )}
       {notice === undefined ? null : <div style={styles.notice}>{notice}</div>}
       <section style={styles.panel}>
         <div style={styles.row}>
@@ -400,7 +445,7 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
       <section style={styles.panel}>
         <div style={styles.row}>
           <h3 style={styles.sectionTitle}>{t('credentialsTitle')}</h3>
-          <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={() => { setCredentialForm(emptyCredentialForm); setEditingCredentialId(null); setShowCredentialForm(true) }}>{t('addCredential')}</button>
+          <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={() => { setCredentialForm(emptyCredentialForm); setEditingCredentialId(null); setShowCredentialForm(true) }}>{t('addCredential')}</button>
         </div>
         <p style={styles.muted}>{t('secretHelp')}</p>
         <p style={styles.muted}>
@@ -419,20 +464,30 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
             <div style={styles.row}>
               <strong>{cred.name}</strong><span style={styles.chip}>{cred.type === 'ssh' ? 'SSH' : 'HTTPS'}</span>
               {cred.username !== null ? <span style={styles.chip}>{cred.username}</span> : null}
+              {cred.host !== null ? <span style={styles.chip} title={t('credentialHost')}>{cred.host}</span> : null}
               <span style={styles.chip}>{cred.secretSet ? t('secretSet') : t('secretUnset')}</span>
             </div>
             <div style={styles.row}>
-              <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={() => { setCredentialForm({ name: cred.name, type: cred.type, username: cred.username ?? '' }); setEditingCredentialId(cred.credentialId); setShowCredentialForm(true) }}>{t('editRepo')}</button>
-              {cred.type === 'https' ? (
-                <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={() => { setSecretEditorId(cred.credentialId); setSecretValue('') }}>{t('setSecret')}</button>
+              <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={() => { setCredentialForm({ name: cred.name, type: cred.type, username: cred.username ?? '', host: cred.host ?? '' }); setEditingCredentialId(cred.credentialId); setShowCredentialForm(true) }}>{t('editRepo')}</button>
+              {cred.type === 'https' && cred.host !== null && cred.host !== '' ? (
+                <button
+                  type="button"
+                  style={buttonStyle()}
+                  disabled={credentialBusy}
+                  aria-busy={loginBusyId === cred.credentialId ? true : undefined}
+                  onClick={() => { void requestSystemLogin(cred) }}
+                >{loginBusyId === cred.credentialId ? t('loginPending') : t('systemLogin')}</button>
               ) : null}
-              {cred.secretSet ? <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={() => { void run('secret', () => api.clearCredentialSecret(cred.credentialId, new AbortController().signal), 'credentialUpdated') }}>{t('clearSecret')}</button> : null}
-              <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={() => { if (window.confirm(t('deleteCredentialConfirm'))) void run('delete-cred', () => api.deleteCredential(cred.credentialId, new AbortController().signal), 'credentialDeleted') }}>{t('delete')}</button>
+              {cred.type === 'https' ? (
+                <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={() => { setSecretEditorId(cred.credentialId); setSecretValue('') }}>{t('setSecret')}</button>
+              ) : null}
+              {cred.secretSet ? <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={() => { void run('secret', () => api.clearCredentialSecret(cred.credentialId, new AbortController().signal), 'credentialUpdated') }}>{t('clearSecret')}</button> : null}
+              <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={() => { if (window.confirm(t('deleteCredentialConfirm'))) void run('delete-cred', () => api.deleteCredential(cred.credentialId, new AbortController().signal), 'credentialDeleted') }}>{t('delete')}</button>
             </div>
             {secretEditorId === cred.credentialId ? (
               <div style={styles.row}>
                 <input style={{ ...inputStyle(), flex: '1 1 240px' }} type="password" autoComplete="off" placeholder={t('secretPlaceholder')} value={secretValue} onChange={event => setSecretValue(event.target.value)} />
-                <button type="button" style={buttonStyle()} disabled={busy !== undefined || secretValue === ''} onClick={() => { void run('secret', () => api.setCredentialSecret(cred.credentialId, secretValue, new AbortController().signal), 'credentialUpdated').then((ok) => { if (ok) { setSecretValue(''); setSecretEditorId(null) } }) }}>{t('save')}</button>
+                <button type="button" style={buttonStyle()} disabled={credentialBusy || secretValue === ''} onClick={() => { void run('secret', () => api.setCredentialSecret(cred.credentialId, secretValue, new AbortController().signal), 'credentialUpdated').then((saved) => { if (saved !== undefined) { setSecretValue(''); setSecretEditorId(null) } }) }}>{t('save')}</button>
                 <button type="button" style={buttonStyle()} onClick={() => { setSecretEditorId(null); setSecretValue('') }}>{t('cancel')}</button>
               </div>
             ) : null}
@@ -451,9 +506,23 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
               ))}
               {field(t('credentialUsername'), <input style={inputStyle()} value={credentialForm.username} onChange={event => setCredentialForm({ ...credentialForm, username: event.target.value })} />)}
             </div>
+            {credentialForm.type === 'https' ? (
+              <div style={{ ...styles.field, flex: '1 1 100%' }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <span>{t('credentialHost')}</span>
+                  <input
+                    style={inputStyle()}
+                    placeholder={t('credentialHostPlaceholder')}
+                    value={credentialForm.host}
+                    onChange={event => setCredentialForm({ ...credentialForm, host: event.target.value })}
+                  />
+                </label>
+                <span style={{ fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary)' }}>{t('credentialHostHint')}</span>
+              </div>
+            ) : null}
             <div style={styles.row}>
-              <button type="button" style={buttonStyle()} disabled={busy !== undefined || credentialForm.name.trim() === ''} onClick={() => { void submitCredential() }}>{t('save')}</button>
-              <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={resetCredentialForm}>{t('cancel')}</button>
+              <button type="button" style={buttonStyle()} disabled={credentialBusy || credentialForm.name.trim() === ''} onClick={() => { void submitCredential() }}>{t('save')}</button>
+              <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={resetCredentialForm}>{t('cancel')}</button>
             </div>
           </div>
         ) : null}

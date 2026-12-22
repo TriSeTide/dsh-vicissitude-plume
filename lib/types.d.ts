@@ -44,6 +44,8 @@ export interface CredentialMeta {
     /** HTTPS uses a DSH-stored username/token; SSH relies on the system ssh-agent. */
     readonly type: 'https' | 'ssh';
     readonly username: string | null;
+    /** Normalized Git server host (hostname[:port]) for system Git sign-in; null for legacy/hostless records. */
+    readonly host: string | null;
     readonly createdAt: string;
     readonly updatedAt: string;
 }

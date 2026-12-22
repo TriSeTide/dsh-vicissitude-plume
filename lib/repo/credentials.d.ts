@@ -21,6 +21,14 @@ export interface CredentialInput {
     readonly name: string;
     readonly type: 'https' | 'ssh';
     readonly username?: string | null;
+    /** Optional Git server hostname or https URL; normalized before storage. */
+    readonly host?: string | null;
+}
+/** Result of one system Git credential-helper sign-in attempt. */
+export interface CredentialLoginOutcome {
+    readonly ok: boolean;
+    readonly message: string;
+    readonly code?: string;
 }
 /** Host-side credential metadata and secret seam. */
 export declare class CredentialService {
@@ -42,5 +50,12 @@ export declare class CredentialService {
         username: string;
         secret: string;
     } | undefined>;
+    private storeSystemLogin;
+    /**
+     * Try the system Git credential helper (GUI/terminal as configured by Git)
+     * for an HTTPS credential and store the returned token through the DSH
+     * credentials service. Never returns or logs the password.
+     */
+    loginWithSystemGit(credentialId: string, stateDir: string, signal?: AbortSignal): Promise<CredentialLoginOutcome>;
 }
 //# sourceMappingURL=credentials.d.ts.map

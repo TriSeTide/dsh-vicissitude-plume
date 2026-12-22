@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import type { BrowseResult, CredentialView, HostSnapshot, PageRead, PageSummary, RepoView, SearchItem, SearchResponse, VicissitudePlumeApi } from '../src/client/api.ts'
+import type { BrowseResult, CredentialLoginResult, CredentialView, HostSnapshot, PageRead, PageSummary, RepoView, SearchItem, SearchResponse, VicissitudePlumeApi } from '../src/client/api.ts'
 import { VicissitudePlumeRemoteError } from '../src/client/api.ts'
 import { en, zh } from '../src/client/locales.ts'
 import { SettingsPage } from '../src/client/SettingsPage.tsx'
@@ -18,7 +18,7 @@ const emptySnapshot: HostSnapshot = {
 }
 
 const httpsCredential: CredentialView = {
-  credentialId: 'cred_1', name: 'HTTPS wiki', type: 'https', username: 'alice',
+  credentialId: 'cred_1', name: 'HTTPS wiki', type: 'https', username: 'alice', host: null,
   createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', secretSet: true,
 }
 
@@ -171,7 +171,7 @@ describe('credential token guide', () => {
           throw new VicissitudePlumeRemoteError('vicissitudePlume/WIKI_CREDENTIAL_STORE_UNAVAILABLE', 'credential store is unavailable')
         }
         added = {
-          credentialId: 'cred_new', name: input.name, type: input.type, username: input.username ?? null,
+          credentialId: 'cred_new', name: input.name, type: input.type, username: input.username ?? null, host: input.host ?? null,
           createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', secretSet: false,
         }
         return snapshot()
@@ -504,5 +504,120 @@ describe('Wiki browser main panel', () => {
     await waitFor(() => browseCalls.length === 2)
     expect(browseCalls).toEqual([false, true])
     await waitFor(() => container.textContent?.includes(pageOne.title) ?? false)
+  })
+})
+
+describe('system Git credential-helper sign-in flow', () => {
+  it('auto-requests login after adding an HTTPS credential with a host, shows pending, then success', async () => {
+    const login = deferred<CredentialLoginResult>()
+    const snapshot = (): HostSnapshot => ({ ...emptySnapshot, credentials: credential === undefined ? [] : [credential] })
+    let credential: CredentialView | undefined
+    const loginCalls: string[] = []
+    const api = stubApi({
+      state: async () => snapshot(),
+      addCredential: async (input) => {
+        credential = {
+          credentialId: 'cred_host', name: input.name, type: input.type, username: input.username ?? null,
+          host: input.host === null || input.host === undefined ? null : 'github.com',
+          createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', secretSet: false,
+        }
+        return snapshot()
+      },
+      loginCredential: (credentialId) => { loginCalls.push(credentialId); return login.promise },
+    })
+    const container = await renderSettings(api)
+    await click(buttonsNamed(container, zh.addCredential)[0]!)
+    expect(fieldInput(container, zh.credentialHost)).toBeDefined()
+    expect(container.textContent).toContain(zh.credentialHostHint)
+    await typeInto(fieldInput(container, zh.credentialName), 'Work HTTPS')
+    await typeInto(fieldInput(container, zh.credentialHost), 'https://github.com/acme/wiki.git')
+    await typeInto(fieldInput(container, zh.credentialUsername), 'alice')
+    await click(buttonsNamed(container, zh.save)[0]!)
+    await waitFor(() => loginCalls.length === 1)
+    expect(loginCalls).toEqual(['cred_host'])
+    await waitFor(() => (container.textContent?.includes(zh.loginPending) ?? false))
+    expect(container.querySelector('[role="status"][aria-busy="true"]')?.textContent).toContain(zh.loginPending)
+    const busyLogin = buttonsNamed(container, zh.loginPending)[0]
+    expect(busyLogin).toBeDefined()
+    expect(busyLogin?.disabled).toBe(true)
+    expect(busyLogin?.getAttribute('aria-busy')).toBe('true')
+    expect(container.textContent).toContain('github.com')
+
+    credential = { ...credential!, username: 'alice', secretSet: true }
+    await act(async () => { login.resolve({ ok: true, message: 'saved', snapshot: snapshot() }); await login.promise })
+    await waitFor(() => container.textContent?.includes(zh.loginSucceeded) ?? false)
+    expect(container.textContent).toContain(zh.secretSet)
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    expect(container.querySelector('[role="status"][aria-busy="true"]')).toBeNull()
+    expect(buttonsNamed(container, zh.systemLogin)).toHaveLength(1)
+  })
+
+  it('shows a readable error and opens the token guide after login fails, then retries from the credential button', async () => {
+    let loginCalls = 0
+    let succeed = false
+    let credential: CredentialView = { ...httpsCredential, host: 'github.com', secretSet: false }
+    const snapshot = (): HostSnapshot => ({ ...emptySnapshot, credentials: [credential] })
+    const api = stubApi({
+      state: async () => snapshot(),
+      loginCredential: async () => {
+        loginCalls += 1
+        if (!succeed) return { ok: false, code: 'WIKI_AUTH_FAILED', message: 'system helper cancelled', snapshot: snapshot() }
+        credential = { ...credential, secretSet: true }
+        return { ok: true, message: 'saved', snapshot: snapshot() }
+      },
+    })
+    const container = await renderSettings(api)
+    await waitFor(() => container.textContent?.includes(credential.name) ?? false)
+    expect(container.textContent).toContain('github.com')
+    const trigger = buttonsNamed(container, zh.systemLogin)[0]
+    expect(trigger).toBeDefined()
+    await click(trigger!)
+    await waitFor(() => container.querySelector('[role="dialog"]') !== null)
+    expect(loginCalls).toBe(1)
+    expect(container.textContent).toContain(zh.actionFailed)
+    expect(container.textContent).toContain('system helper cancelled')
+    expect(container.textContent).toContain(zh.credentialGuideTitle)
+    expect(container.textContent).toContain(credential.name)
+
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!
+    await click(buttonsNamed(dialog, zh.close)[0]!)
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    succeed = true
+    await click(buttonsNamed(container, zh.systemLogin)[0]!)
+    await waitFor(() => container.textContent?.includes(zh.loginSucceeded) ?? false)
+    expect(loginCalls).toBe(2)
+    expect(container.textContent).toContain(zh.secretSet)
+  })
+
+  it('does not request system login without a host and opens the guide after saving an HTTPS credential', async () => {
+    let loginCalls = 0
+    const credentials: CredentialView[] = [{ ...httpsCredential, host: null, secretSet: false }]
+    const snapshot = (): HostSnapshot => ({ ...emptySnapshot, credentials })
+    const api = stubApi({
+      state: async () => snapshot(),
+      addCredential: async (input) => {
+        credentials.push({
+          credentialId: 'cred_no_host', name: input.name, type: input.type, username: input.username ?? null,
+          host: input.host ?? null, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', secretSet: false,
+        })
+        return snapshot()
+      },
+      loginCredential: async () => { loginCalls += 1; return { ok: true, message: 'unexpected', snapshot: snapshot() } },
+    })
+    const container = await renderSettings(api)
+    await waitFor(() => container.textContent?.includes(httpsCredential.name) ?? false)
+    expect(buttonsNamed(container, zh.systemLogin)).toHaveLength(0)
+    await click(buttonsNamed(container, zh.addCredential)[0]!)
+    expect(fieldInput(container, zh.credentialHost)).toBeDefined()
+    const typeSelect = container.querySelector<HTMLSelectElement>('select')!
+    await selectValue(typeSelect, 'ssh')
+    expect(() => fieldInput(container, zh.credentialHost)).toThrow()
+    await selectValue(typeSelect, 'https')
+    expect(fieldInput(container, zh.credentialHost)).toBeDefined()
+    await typeInto(fieldInput(container, zh.credentialName), 'No host HTTPS')
+    await click(buttonsNamed(container, zh.save)[0]!)
+    await waitFor(() => container.querySelector('[role="dialog"]') !== null)
+    expect(loginCalls).toBe(0)
+    expect(container.textContent).toContain(zh.credentialGuideTitle)
   })
 })
