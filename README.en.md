@@ -21,11 +21,11 @@ The authoritative text lives in **Git + Markdown**. SQLite is only a disposable,
 2. **Repository isolation**: a session selects at most one repository; no cross-repository search, links or summaries.
 3. **Auditable writes**: `wiki_commit` is the single write entry; one change set is one Git commit with stale-revision rejection and idempotent retries.
 4. **No platform coupling**: independent of Daybreak-Sentinel, Relentless-Sword and Flawless-Ego; `dsh/` is never modified.
-5. **Secrets stay separate**: Git credentials are reusable entries; tokens/passwords live only in the DSH credentials service and never in repositories, state files, logs or UI output.
+5. **Credentials stay separate**: Git credentials are reusable entries; access tokens and passwords live only in the DSH credentials service and never in repositories, state files, logs or UI output.
 
 ## Features
 
-- **Settings section** (Settings → “Wiki memory”): add/edit/delete repositories; shared or independent HTTPS/SSH credential entries; connection tests; repository status (ready, current branch, worktree changes, commits ahead, last error, recovery flag); auto-push and retry sync; separate Git commit identity.
+- **Settings section** (Settings → “Wiki memory”): add/edit/delete repositories; shared or independent HTTPS/SSH credential entries; connection tests; repository status (ready, current branch, worktree changes, commits ahead, last error, recovery flag); auto-push and retry sync; separate Git commit identity. The credentials area includes a token guide for generic Git hosting platforms: adding a Git credential entry opens a sign-in window automatically; when no window appears, click the hint link for the guide, and the guide also opens automatically after a credential entry is added successfully.
 - **Initialization and validation**: empty local directories/repositories or empty remotes get the minimal structure (`llm-wiki.json`, `.gitignore`, `wiki/index.md`) and a first commit (pushed for remotes); existing valid Wiki repositories attach directly; non-empty ordinary directories or Git repositories are rejected untouched.
 - **Session picker**: the selector is registered only in `conversation.input.left` (DSH renders it on the new-session page and in existing conversations; registering `conversation.hero.options` as well would show two selectors on a blank-session page). Choosing updates the session binding and workspace default immediately and takes effect from the next model step.
 - **Five global tools**: `wiki_search`, `wiki_read`, `wiki_commit`, `wiki_history`, `wiki_lint`; Chinese display names are registered through optional `ctx.inject(['relentlessSword'])` → `registerToolName` (works without that plugin). Sessions without a selected repository hide and deny these tools through standard session-scoped `tools.restrict({ deny })`; selecting releases the mask without touching another tool-management plugin's switches.
@@ -39,7 +39,7 @@ The authoritative text lives in **Git + Markdown**. SQLite is only a disposable,
 
 - DSH `^0.3.0-rc.4` (developed and verified with `0.3.0-rc.4`)
 - Node.js `^24.22.3 || >=26.13.1` (uses built-in `node:sqlite`; also runs on the current Node 22.20 test machine with an ExperimentalWarning)
-- Git CLI (clone/fetch/push/plumbing; prefers system Git credential helpers/ssh-agent; HTTPS secrets can be stored in the DSH credentials service from the settings page)
+- Git CLI (clone/fetch/push/plumbing; prefers system Git credential helpers/ssh-agent; HTTPS access tokens or passwords can be stored in the DSH credentials service from the settings page)
 - Optional: an existing DSH tool-management plugin; this plugin neither depends on nor modifies it
 
 ## Installation
@@ -48,14 +48,14 @@ Add `@trisetide/vicissitude-plume` to the profile's `dependencies` and `dsh.prof
 
 ## Configuration
 
-- Plugin state lives in `dshHomePath('vicissitude-plume')` (passed via the bundle row's `stateDir`): `repositories.json`, `credentials.json`, `session-bindings.json`, `workspace-defaults.json`, `git-identity.json`. None contains plaintext secrets.
+- Plugin state lives in `dshHomePath('vicissitude-plume')` (passed via the bundle row's `stateDir`): `repositories.json`, `credentials.json`, `session-bindings.json`, `workspace-defaults.json`, `git-identity.json`. None contains plaintext access tokens or passwords.
 - Each Wiki repository root has `llm-wiki.json` (`{ "format": "llm-wiki", "version": 1 }`), `.gitignore` (excludes `.cache/`), `wiki/**.md`, optional `sources/` and `raw/`. `.cache/` is excluded through both `.gitignore` and `.git/info/exclude`.
-- Credential entries are independent of repositories; one can be shared or each repository can have its own. HTTPS secrets are stored as DSH credential records (scope `vicissitude-plume`); SSH uses the system ssh-agent/known keys. Passwords in remote URLs are rejected; display and errors redact account info.
+- Credential entries are independent of repositories; one can be shared or each repository can have its own. HTTPS access tokens or passwords are stored as DSH credential records (scope `vicissitude-plume`); SSH uses the system ssh-agent/known keys. Passwords in remote URLs are rejected; display and errors redact account info.
 - Commit identity (name/email) is configured separately from remote credentials.
 
 ## Usage
 
-1. Open Settings → “Wiki memory” and add/initialize one or more repositories, create credential entries and set secrets as needed, and save the commit identity.
+1. Open Settings → “Wiki memory” and add/initialize one or more repositories, create credential entries and set access tokens as needed, and save the commit identity.
 2. Pick a repository (or “Do not use a Wiki”) in the new-session page or the composer's “Wiki repository” selector. New sessions inherit the workspace's last choice.
 3. Once selected, the model sees the five Wiki tools from its next step; without a selection (or when a tool-management plugin turns a tool off) they are unavailable.
 4. Open Settings → “Wiki browser” for read-only inspection. Writes happen only through `wiki_commit` from a model or by editing the Git repository directly.
@@ -72,7 +72,7 @@ Add `@trisetide/vicissitude-plume` to the profile's `dependencies` and `dsh.prof
 - Host entry: `src/index.ts` (`name`, `inject: ['tools']`, `Config`, `apply`).
 - Host modules: `src/state.ts`, `src/repo/*`, `src/session/*`, `src/wiki/*`, `src/service.ts`, `src/tools.ts`.
 - Client: `src/client/index.ts`, `api.ts`, `locales.ts`, `RepoPicker.tsx`, `SettingsPage.tsx`, `WikiBrowserPage.tsx`; `tsdown` uses the vendored DSH client closure-factory preset (`build/`) to emit `lib/client.js`.
-- Tests (`tests/*.spec.ts`) use real Git repositories/bare remotes, real state files, real DSH ToolsService/AgentLoop (testkit) and Cordis contexts. They cover initialization, compatibility rejection, secret-free credentials, auto-push/failure/divergence, master-branch detection, automatic `.gitignore` rule, pre-existing-vs-new session inheritance, real session restrictions and external-mask intersection, real execution of all five tools, Chinese tool-name registration, idempotent/conflicting/old/archived commits, crash/recovery/race without overwrite, CAS, sources and lint, cache deletion/corruption rebuild, client RPC mapping, locale completeness, and server-render smoke tests.
+- Tests (`tests/*.spec.ts`) use real Git repositories/bare remotes, real state files, real DSH ToolsService/AgentLoop (testkit) and Cordis contexts. They cover initialization, compatibility rejection, remote and local initialization while `stateDir` sits inside a parent Git worktree, keeping a local commit and pending sync when the first automatic push is rejected, credential files without access tokens or passwords, auto-push/failure/divergence, master-branch detection, automatic `.gitignore` rule, pre-existing-vs-new session inheritance, real session restrictions and external-mask intersection, real execution of all five tools, Chinese tool-name registration, idempotent/conflicting/old/archived commits, crash/recovery/race without overwrite, CAS, sources and lint, cache deletion/corruption rebuild, client RPC mapping with real Connection response parsing, locale completeness, server-render smoke tests, and jsdom tests for the accessible token guide dialog, automatic opening, retained form input on failure, and visible error code and message.
 
 ```sh
 pnpm run typecheck

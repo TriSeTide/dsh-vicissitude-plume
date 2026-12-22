@@ -26,6 +26,28 @@ import { assertCompatibleWiki, ensureGitignoreCacheRule, validateWikiRevision, w
 const REMOTE_SCHEME = /^(?:https?|ssh|git|file):\/\//i
 const SCP_REMOTE = /^[^@\s/\\]+@[^:\s/\\]+:.+$/
 
+function comparablePath(value: string): string {
+  const trimmed = value.replace(/[\\/]+$/, '')
+  return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed
+}
+
+/**
+ * Whether cwd itself is the top-level worktree of a Git repository. Plain
+ * `rev-parse --git-dir` also succeeds in a subdirectory of an unrelated parent
+ * repository, which would make this plugin read and write that parent's refs.
+ */
+async function isGitWorkTreeRoot(cwd: string): Promise<boolean> {
+  const result = await runGit(['rev-parse', '--show-toplevel'], { cwd, allowNonZero: true })
+  if (result.code !== 0) return false
+  const top = result.stdout.toString('utf8').trim()
+  if (top === '') return false
+  const [topReal, cwdReal] = await Promise.all([
+    realpath(top).catch(() => resolvePath(top)),
+    realpath(cwd).catch(() => resolvePath(cwd)),
+  ])
+  return comparablePath(topReal) === comparablePath(cwdReal)
+}
+
 /** Whether a location string denotes a remote (or URL) rather than a local path. */
 export function isRemoteLocation(location: string): boolean {
   const value = location.trim()
@@ -249,8 +271,7 @@ export class RepoManager {
       const info = await stat(localPath)
       if (!info.isDirectory()) throw new WikiError('WIKI_INVALID_LOCATION', 'local repository path must be a directory')
       localPath = await realpath(localPath).catch(() => localPath)
-      const gitDirResult = await runGit(['rev-parse', '--git-dir'], { cwd: localPath, allowNonZero: true })
-      const isGit = gitDirResult.code === 0
+      const isGit = await isGitWorkTreeRoot(localPath)
       let initializedNow = false
       let head: string | undefined
       let branch: string
@@ -318,8 +339,7 @@ export class RepoManager {
     let registered = false
     try {
       await mkdir(localPath, { recursive: true })
-      const initResult = await runGit(['rev-parse', '--git-dir'], { cwd: localPath, allowNonZero: true })
-      if (initResult.code !== 0) await runGit(['init', '-b', branch], { cwd: localPath })
+      if (!(await isGitWorkTreeRoot(localPath))) await runGit(['init', '-b', branch], { cwd: localPath })
       const remoteCheck = await runner.run(['remote', 'get-url', 'origin'], { allowNonZero: true })
       if (remoteCheck.code !== 0) await runGit(['remote', 'add', 'origin', basics.location], { cwd: localPath })
       const refs = await runner.run(['ls-remote', 'origin'], { timeoutMs: 120_000 })

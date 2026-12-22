@@ -21,11 +21,11 @@ Vicissitude-Plume（渡尘之羽）是一个独立可安装的 DSH 插件：用�
 2. **多仓库隔离**：一个会话最多选一个仓库；没有跨库搜索、跨库链接或自动汇总。
 3. **可核对的写入**：唯一写入口 `wiki_commit`，一个变更集对应一个 Git commit；支持冲突拒绝与幂等重试。
 4. **不绑平台**：不依赖 Daybreak-Sentinel、Relentless-Sword、Flawless-Ego，也不修改 `dsh/`。
-5. **秘密分离**：Git 凭据是可被多个仓库复用的独立条目；Token/密码只保存在 DSH 凭据服务，不进入仓库、状态文件、日志或界面回显。
+5. **凭据分离**：Git 凭据是可被多个仓库复用的独立条目；访问令牌与密码只保存在 DSH 凭据服务，不进入仓库、状态文件、日志或界面回显。
 
 ## 功能
 
-- **设置页**（Settings 中的 “Wiki 记忆”）：添加/编辑/删除多个 Wiki 仓库、共享或独立的 HTTPS/SSH 凭据条目、连接测试、仓库状态（是否就绪、当前分支、工作区是否有改动、待推送提交数、最近错误、恢复标记）、自动 push 与重试同步；Git 提交身份（作者名/邮箱）单独配置。
+- **设置页**（Settings 中的 “Wiki 记忆”）：添加/编辑/删除多个 Wiki 仓库、共享或独立的 HTTPS/SSH 凭据条目、连接测试、仓库状态（是否就绪、当前分支、工作区是否有改动、待推送提交数、最近错误、恢复标记）、自动 push 与重试同步；Git 提交身份（作者名/邮箱）单独配置。凭据区域提供通用 Git 托管平台的获取 Token 教程：添加 Git 凭据条目后将自动弹窗登录，无弹窗时可点击提示链接打开教程；新增凭据条目成功后自动打开教程弹窗。
 - **初始化与校验**：本地空目录/空仓库或远程空仓库创建最小结构（`llm-wiki.json`、`.gitignore`、`wiki/index.md`）并做第一次 commit（远程会 push）；已有合法 Wiki 仓库直接接入；非空普通目录或普通 Git 仓库拒绝自动初始化且不修改它们。
 - **会话选库**：仓库下拉框注册在 `conversation.input.left`（DSH 在新会话页和已有会话输入区都渲染它；不再同时注册 `conversation.hero.options` 以免新会话页出现两份选择器）；选择即时写入会话绑定和工作区最近选择，下一步模型步骤生效。
 - **五个全局工具**：`wiki_search`、`wiki_read`、`wiki_commit`、`wiki_history`、`wiki_lint`，中文显示名通过可选 `ctx.inject(['relentlessSword'])` → `registerToolName` 注册（无该插件时也能工作）。未选库的会话由插件通过标准会话级 `tools.restrict({ deny })` 隐藏并拒绝这五个工具；选库后释放该过滤，不覆盖工具管理插件自己的开关。
@@ -39,7 +39,7 @@ Vicissitude-Plume（渡尘之羽）是一个独立可安装的 DSH 插件：用�
 
 - DSH `^0.3.0-rc.4`（开发/验证使用 `0.3.0-rc.4`）
 - Node.js `^24.22.3 || >=26.13.1`（使用内置 `node:sqlite`；在当前 Node 22.20 测试环境也可运行，但会输出 ExperimentalWarning）
-- Git CLI（支持 clone/fetch/push/plumbing；认证优先使用系统 Git 凭据助手/ssh-agent，设置页为 HTTPS 提供保存在 DSH 凭据服务里的秘密）
+- Git CLI（支持 clone/fetch/push/plumbing；认证优先使用系统 Git 凭据助手/ssh-agent，设置页为 HTTPS 提供保存在 DSH 凭据服务里的访问令牌/密码）
 - 可选：已有 DSH 工具管理插件；本插件不依赖它，也不修改它的数据或行为
 
 ## 安装
@@ -50,14 +50,14 @@ Vicissitude-Plume（渡尘之羽）是一个独立可安装的 DSH 插件：用�
 
 ## 配置
 
-- 插件自带状态位于 `dshHomePath('vicissitude-plume')`（通过 bundle 配置 `stateDir` 传入）：`repositories.json`、`credentials.json`、`session-bindings.json`、`workspace-defaults.json`、`git-identity.json`。这些文件都不含明文秘密。
+- 插件自带状态位于 `dshHomePath('vicissitude-plume')`（通过 bundle 配置 `stateDir` 传入）：`repositories.json`、`credentials.json`、`session-bindings.json`、`workspace-defaults.json`、`git-identity.json`。这些文件都不含明文访问令牌或密码。
 - 每个 Wiki 仓库根目录包含 `llm-wiki.json`（`{ "format": "llm-wiki", "version": 1 }`）、`.gitignore`（排除 `.cache/`）、`wiki/**.md`、可选 `sources/` 与 `raw/`；`.cache/` 通过 `.gitignore` 与 `.git/info/exclude` 排除。
-- 凭据条目不区分仓库绑定；一个条目可被多个仓库引用，也可各自独立。HTTPS 秘密通过 DSH credential record（scope `vicissitude-plume`）保存；SSH 使用系统 ssh-agent/known keys。远程 URL 中禁止写密码，显示和错误信息会脱敏账号段。
+- 凭据条目不区分仓库绑定；一个条目可被多个仓库引用，也可各自独立。HTTPS 访问令牌/密码通过 DSH credential record（scope `vicissitude-plume`）保存；SSH 使用系统 ssh-agent/known keys。远程 URL 中禁止写密码，显示和错误信息会脱敏账号段。
 - 提交身份使用独立配置（作者名/邮箱），不作为远程凭据。
 
 ## 使用
 
-1. 打开 DSH Settings → “Wiki 记忆”，添加并初始化一个或多个 Wiki 仓库（本地路径或远程 URL），按需创建凭据条目并设置秘密，保存提交身份。
+1. 打开 DSH Settings → “Wiki 记忆”，添加并初始化一个或多个 Wiki 仓库（本地路径或远程 URL），按需创建凭据条目并设置访问令牌，保存提交身份。
 2. 在新建会话页或已有会话输入区的“Wiki 仓库”下拉框选择仓库（或 “不使用 Wiki”）。新会话默认继承同一工作区的上次选择。
 3. 选库后，模型在下一步模型步骤获得五个 Wiki 工具；未选库或工具管理插件关闭某工具时，该工具不可用。
 4. 需要查看记忆时打开 Settings → “Wiki 浏览”。此页只读，编辑只能由模型经 `wiki_commit` 或用户直接编辑 Git 仓库完成。
@@ -74,7 +74,7 @@ Vicissitude-Plume（渡尘之羽）是一个独立可安装的 DSH 插件：用�
 - Host 入口：`src/index.ts`（`name`、`inject: ['tools']`、`Config`、`apply`）。
 - Host 模块：`src/state.ts`、`src/repo/*`、`src/session/*`、`src/wiki/*`、`src/service.ts`、`src/tools.ts`。
 - Client：`src/client/index.ts`、`api.ts`、`locales.ts`、`RepoPicker.tsx`、`SettingsPage.tsx`、`WikiBrowserPage.tsx`；`tsdown` 使用随包的 DSH Client closure factory 预设（`build/`）产出 `lib/client.js`。
-- 测试：`tests/*.spec.ts` 使用真实 Git 仓库/裸远程仓库、真实状态文件、真实 DSH ToolsService/AgentLoop（testkit）与 Cordis Context；覆盖初始化、拒绝兼容性、凭据不落盘、自动 push/失败/分叉、master 分支识别、自动补 `.gitignore`、旧会话不继承与新会话继承、真实会话限制/外部 mask 交集、真实执行全部 5 个工具、工具中文名接入、提交幂等/冲突/旧版/归档恢复、update-ref 前后崩溃/recovery/竞态不覆盖、CAS、来源与 lint、缓存删除/损坏重建、Client RPC 映射、locale 完整性与服务端渲染冒烟。
+- 测试：`tests/*.spec.ts` 使用真实 Git 仓库/裸远程仓库、真实状态文件、真实 DSH ToolsService/AgentLoop（testkit）与 Cordis Context；覆盖初始化、拒绝兼容性、`stateDir` 位于父 Git 工作树时的远程/本地初始化、首次自动 push 被拒后保留本地提交并标记待同步、凭据不落盘、自动 push/失败/分叉、master 分支识别、自动补 `.gitignore`、旧会话不继承与新会话继承、真实会话限制/外部 mask 交集、真实执行全部 5 个工具、工具中文名接入、提交幂等/冲突/旧版/归档恢复、update-ref 前后崩溃/recovery/竞态不覆盖、CAS、来源与 lint、缓存删除/损坏重建、Client RPC 映射与真实 Connection 响应解析、locale 完整性、服务端渲染冒烟、jsdom 无障碍教程弹窗/自动打开/表单失败保留输入与错误码消息展示。
 
 ```sh
 pnpm run typecheck

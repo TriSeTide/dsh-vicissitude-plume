@@ -31,6 +31,12 @@ const styles: Record<string, CSSProperties> = {
   chip: { display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '1px 8px', fontSize: '11px', lineHeight: '18px', borderRadius: '999px', background: 'var(--dsw-alias-bg-layer-3)' },
   code: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: '11px', overflowWrap: 'anywhere', color: 'var(--dsw-alias-label-secondary)' },
   empty: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' },
+  link: { color: 'var(--dsw-alias-label-primary)', textDecoration: 'underline', cursor: 'pointer' },
+  overlay: { position: 'fixed', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px', background: 'rgba(0, 0, 0, 0.45)' },
+  dialog: { boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '12px', width: 'min(600px, 100%)', maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', padding: '16px', border: '0.5px solid var(--dsw-alias-border-l3)', borderRadius: 'var(--dsw-radius-md)', background: 'var(--dsw-alias-bg-module-platform)', color: 'var(--dsw-alias-label-primary)', outline: 'none' },
+  dialogHeader: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' },
+  dialogTitle: { margin: 0, fontSize: '15px', lineHeight: '22px' },
+  steps: { margin: 0, paddingLeft: '20px', display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '13px', lineHeight: '20px' },
 }
 
 interface RepoFormState {
@@ -45,6 +51,78 @@ function buttonStyle(): CSSProperties { return styles.button! }
 
 function field(label: string, control: ReactNode): ReactNode {
   return <label style={styles.field}><span>{label}</span>{control}</label>
+}
+
+const GUIDE_STEP_KEYS: readonly VicissitudePlumeLocaleKey[] = [
+  'credentialGuideStepLogin',
+  'credentialGuideStepOpenSettings',
+  'credentialGuideStepCreateToken',
+  'credentialGuideStepCopyToken',
+  'credentialGuideStepUseToken',
+]
+
+/** Accessible modal explaining how to obtain and store a Git access token. */
+function CredentialGuideDialog(props: { readonly t: SettingsPageProps['t']; readonly onClose: () => void }): ReactNode {
+  const { t, onClose } = props
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (dialog === null) return
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    dialog.focus()
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        closeRef.current()
+        return
+      }
+      if (event.key !== 'Tab') return
+      const items = dialog.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
+      if (items.length === 0) {
+        event.preventDefault()
+        dialog.focus()
+        return
+      }
+      const first = items[0]!
+      const last = items[items.length - 1]!
+      const active = document.activeElement
+      const inside = active !== null && dialog.contains(active)
+      if (event.shiftKey) {
+        if (active === first || active === dialog || !inside) {
+          event.preventDefault()
+          last.focus()
+        }
+      } else if (active === last || !inside) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown)
+      if (previous !== null && previous.isConnected) previous.focus()
+    }
+  }, [])
+
+  const titleId = 'vicissitude-plume-credential-guide-title'
+  return (
+    <div style={styles.overlay} onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} style={styles.dialog}>
+        <div style={styles.dialogHeader}>
+          <h2 id={titleId} style={styles.dialogTitle}>{t('credentialGuideTitle')}</h2>
+          <button type="button" style={buttonStyle()} onClick={onClose}>{t('close')}</button>
+        </div>
+        <p style={styles.muted}>{t('credentialGuideIntro')}</p>
+        <ol style={styles.steps}>
+          {GUIDE_STEP_KEYS.map(key => <li key={key}>{t(key)}</li>)}
+        </ol>
+        <p style={styles.muted}>{t('credentialGuideNote')}</p>
+      </div>
+    </div>
+  )
 }
 
 function RepoRow(props: {
@@ -105,6 +183,7 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
   const [credentialForm, setCredentialForm] = useState<CredentialFormState>(emptyCredentialForm)
   const [editingCredentialId, setEditingCredentialId] = useState<string | null>(null)
   const [showCredentialForm, setShowCredentialForm] = useState(false)
+  const [showCredentialGuide, setShowCredentialGuide] = useState(false)
   const [secretEditorId, setSecretEditorId] = useState<string | null>(null)
   const [secretValue, setSecretValue] = useState('')
   const [identityName, setIdentityName] = useState('')
@@ -204,11 +283,15 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
   }
   const submitCredential = async (): Promise<void> => {
     if (busy !== undefined) return
+    const adding = editingCredentialId === null
     const draft: CredentialDraft = { name: credentialForm.name.trim(), type: credentialForm.type, username: credentialForm.username.trim() === '' ? null : credentialForm.username.trim() }
-    const ok = editingCredentialId === null
+    const ok = adding
       ? await run('credential', () => api.addCredential(draft, new AbortController().signal), 'credentialAdded')
       : await run('credential', () => api.updateCredential(editingCredentialId, draft, new AbortController().signal), 'credentialUpdated')
-    if (ok) resetCredentialForm()
+    if (ok) {
+      resetCredentialForm()
+      if (adding) setShowCredentialGuide(true)
+    }
   }
 
   const credentialName = (id: string | null): string => {
@@ -293,6 +376,16 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
           <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={() => { setCredentialForm(emptyCredentialForm); setEditingCredentialId(null); setShowCredentialForm(true) }}>{t('addCredential')}</button>
         </div>
         <p style={styles.muted}>{t('secretHelp')}</p>
+        <p style={styles.muted}>
+          {t('credentialGuideHintLead')}
+          <a
+            href="#vicissitude-plume-credential-guide"
+            style={styles.link}
+            aria-haspopup="dialog"
+            onClick={event => { event.preventDefault(); setShowCredentialGuide(true) }}
+          >{t('credentialGuideLink')}</a>
+          {t('credentialGuideHintTail')}
+        </p>
         {(snapshot?.credentials.length ?? 0) === 0 ? <p style={styles.empty}>{t('credentialsEmpty')}</p> : null}
         {snapshot?.credentials.map((cred: CredentialView) => (
           <div key={cred.credentialId} style={styles.card}>
@@ -350,6 +443,7 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
           </div>
         </div>
       </section>
+      {showCredentialGuide ? <CredentialGuideDialog t={t} onClose={() => setShowCredentialGuide(false)} /> : null}
     </div>
   )
 }

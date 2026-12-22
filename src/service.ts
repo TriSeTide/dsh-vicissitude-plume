@@ -39,11 +39,13 @@ export interface PickerSnapshot {
 }
 
 function fail(error: unknown): never {
-  if (error instanceof WikiError) {
-    throw new RemoteError(`vicissitudePlume/${error.code as WikiErrorCode}`, error.message, undefined)
-  }
   if (error instanceof RemoteError) throw error
-  throw new RemoteError('vicissitudePlume/WIKI_INTERNAL', errorMessage(error), undefined)
+  if (error instanceof WikiError) {
+    throw new RemoteError(`vicissitudePlume/${error.code as WikiErrorCode}`, error.message, {})
+  }
+  // The Connection client requires error.details to be an object; undefined
+  // makes it reject the whole envelope and hide the real failure.
+  throw new RemoteError('vicissitudePlume/WIKI_INTERNAL', errorMessage(error), {})
 }
 
 function nonEmptyString(value: unknown, label: string): string {

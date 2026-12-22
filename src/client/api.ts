@@ -227,6 +227,9 @@ export function createVicissitudePlumeApi(rpc: Pick<ClientConnectionRpc, 'call'>
 }
 
 export function messageOf(cause: unknown): string {
+  if (cause instanceof VicissitudePlumeRemoteError) {
+    return cause.code === '' ? cause.message : `${cause.message} (${cause.code})`
+  }
   return cause instanceof Error ? cause.message : String(cause)
 }
 

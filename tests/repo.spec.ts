@@ -1,4 +1,5 @@
-import { readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { onTestFinished } from 'vitest'
@@ -91,6 +92,88 @@ describe('repository initialization and credentials (AC-01, AC-02)', () => {
     expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(pushed)
     expect(await git(bare, ['rev-list', '--count', 'refs/heads/main'])).toBe('1')
     expect((await h.store.read()).repositories).toHaveLength(0)
+  })
+
+  it('initializes an empty remote when stateDir is nested inside another Git worktree', async () => {
+    const h = await createHarness()
+    onTestFinished(h.cleanup)
+    // h.stateDir is inside h.root. Making h.root an unrelated Git repository
+    // with its own origin catches the old upward `rev-parse --git-dir` discovery.
+    const outer = h.root
+    const originRoot = await mkdtemp(join(tmpdir(), 'vp-nested-origin-'))
+    onTestFinished(() => rm(originRoot, { recursive: true, force: true }))
+    const outerOrigin = await createBareRemote(originRoot, 'origin.git')
+    const seed = join(originRoot, 'seed')
+    await git(originRoot, ['clone', outerOrigin, seed])
+    await writeFile(join(seed, 'README.md'), 'outer repo content\n')
+    await commitAll(seed, 'outer repo commit')
+    await git(seed, ['push', 'origin', 'HEAD:refs/heads/main'])
+    await git(outer, ['init', '-b', 'main'])
+    await git(outer, ['remote', 'add', 'origin', pathToFileURL(outerOrigin).href])
+
+    const targetRoot = await mkdtemp(join(tmpdir(), 'vp-nested-target-'))
+    onTestFinished(() => rm(targetRoot, { recursive: true, force: true }))
+    const target = await createBareRemote(targetRoot, 'wiki.git')
+    const url = pathToFileURL(target).href
+    const credential = await h.credentials.create({ name: 'HTTPS token', type: 'https', username: 'alice' })
+    await h.credentials.setSecret(credential.credentialId, 'not-a-real-token')
+    const connection = await h.manager.testConnection({ location: url, credentialRef: credential.credentialId })
+    expect(connection).toMatchObject({ ok: true })
+    expect(connection.message).toContain('0 refs')
+
+    const view = await h.manager.addRepository({
+      name: 'Nested wiki', location: url, credentialRef: credential.credentialId, autoPush: true,
+    })
+    expect(view.initialized).toBe(true)
+    expect(view.ready).toBe(true)
+    expect(view.status).toBe('ready')
+    expect((await h.store.read()).repositories.map(repo => repo.repoId)).toEqual([view.repoId])
+    expect(await git(target, ['rev-parse', '--verify', 'refs/heads/main'])).toBe(view.head)
+    const top = await realpath(await git(view.localPath, ['rev-parse', '--show-toplevel']))
+    const local = await realpath(view.localPath)
+    const comparable = (value: string): string => process.platform === 'win32' ? value.toLowerCase() : value
+    expect(comparable(top)).toBe(comparable(local))
+    expect(await git(outer, ['remote', 'get-url', 'origin'])).toBe(pathToFileURL(outerOrigin).href)
+    await expect(git(outer, ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main'])).rejects.toThrow()
+  })
+
+  it('initializes an empty local Wiki nested inside another Git worktree without touching the parent', async () => {
+    const h = await createHarness()
+    onTestFinished(h.cleanup)
+    await git(h.root, ['init', '-b', 'main'])
+    await writeFile(join(h.root, 'README.md'), 'outer repo content\n')
+    const parentHead = await commitAll(h.root, 'outer repo commit')
+    const nested = join(h.root, 'nested-wiki')
+    await mkdir(nested)
+    const view = await h.manager.addRepository({ name: 'Nested local wiki', location: nested })
+    expect(view.ready).toBe(true)
+    expect(view.branch).toBe('main')
+    expect(await readFile(join(nested, 'llm-wiki.json'), 'utf8')).toContain('llm-wiki')
+    const top = await realpath(await git(nested, ['rev-parse', '--show-toplevel']))
+    const local = await realpath(nested)
+    const comparable = (value: string): string => process.platform === 'win32' ? value.toLowerCase() : value
+    expect(comparable(top)).toBe(comparable(local))
+    expect(await git(h.root, ['rev-parse', 'HEAD'])).toBe(parentHead)
+  })
+
+  it('keeps the repository when the first automatic push is rejected and marks sync pending', async () => {
+    const h = await createHarness()
+    onTestFinished(h.cleanup)
+    const bare = await createBareRemote(h.root, 'denied.git')
+    const hook = join(bare, 'hooks', 'pre-receive')
+    await writeFile(hook, '#!/bin/sh\necho "authentication failed" >&2\nexit 1\n')
+    await chmod(hook, 0o755)
+    const view = await h.manager.addRepository({ name: 'Denied push', location: pathToFileURL(bare).href, autoPush: true })
+    expect(view.initialized).toBe(true)
+    expect(view.ready).toBe(true)
+    expect(view.status).toBe('needs-auth')
+    const record = await h.manager.requireRecord(view.repoId)
+    expect(record.sync.state).toBe('pending')
+    expect(record.sync.lastErrorCode).toBe('WIKI_AUTH_FAILED')
+    expect(record.sync.lastError).toContain('push failed')
+    expect(await git(record.localPath, ['rev-parse', '--verify', 'HEAD'])).toMatch(/^[0-9a-f]{40}$/)
+    expect((await h.store.read()).repositories).toHaveLength(1)
+    expect(await git(bare, ['for-each-ref', '--format=%(refname)'])).toBe('')
   })
 
   it('supports shared and independent credential references without writing secrets to disk', async () => {
