@@ -37,6 +37,18 @@ const styles: Record<string, CSSProperties> = {
   dialogHeader: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' },
   dialogTitle: { margin: 0, fontSize: '15px', lineHeight: '22px' },
   steps: { margin: 0, paddingLeft: '20px', display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '13px', lineHeight: '20px' },
+  buttonBusy: { display: 'inline-flex', alignItems: 'center', gap: '6px' },
+  status: { display: 'flex', alignItems: 'center', gap: '6px', margin: 0, fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-secondary)' },
+}
+
+const SPINNER_CSS = [
+  '@keyframes vicissitude-plume-spin { to { transform: rotate(360deg); } }',
+  '.vicissitude-plume-spinner { width: 12px; height: 12px; box-sizing: border-box; border: 1.5px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: vicissitude-plume-spin 0.8s linear infinite; }',
+  '@media (prefers-reduced-motion: reduce) { .vicissitude-plume-spinner { animation: none; } }',
+].join('\n')
+
+function Spinner(): ReactNode {
+  return <span className="vicissitude-plume-spinner" aria-hidden="true" />
 }
 
 interface RepoFormState {
@@ -152,7 +164,9 @@ function RepoRow(props: {
       {repo.recovery !== null && repo.recovery !== undefined ? <div style={styles.error}>{t('recovery')}: {repo.recovery}</div> : null}
       <div style={styles.row}>
         <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={props.onEdit}>{t('editRepo')}</button>
-        <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={props.onTest}>{t('testConnection')}</button>
+        <button type="button" style={buttonStyle()} disabled={busy !== undefined} aria-busy={busy === 'test-repo' ? true : undefined} onClick={props.onTest}>
+          {busy === 'test-repo' ? <span style={styles.buttonBusy}><Spinner />{t('testing')}</span> : t('testConnection')}
+        </button>
         {repo.recovery !== null && repo.recovery !== undefined ? <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={props.onRepair}>{busy === 'repair' ? t('working') : t('repair')}</button> : null}
         {repo.commitsAhead > 0 || repo.status === 'sync-pending' || repo.status === 'needs-auth' || repo.status === 'diverged'
           ? <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={props.onRetry}>{busy === 'retry' ? t('syncing') : t('retrySync')}</button>
@@ -303,6 +317,7 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
 
   return (
     <div style={styles.shell}>
+      <style>{SPINNER_CSS}</style>
       <div style={styles.header}>
         <div><h2 style={styles.title}>{t('title')}</h2><p style={styles.muted}>{t('subtitle')}</p></div>
         <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={() => { void load() }}>{t('refresh')}</button>
@@ -336,7 +351,7 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
           />
         ))}
         {showRepoForm ? (
-          <div style={styles.card}>
+          <div style={styles.card} aria-busy={busy === 'repo' ? true : undefined}>
             <h4 style={styles.sectionTitle}>{editingRepoId === null ? t('addRepoTitle') : t('editRepoTitle')}</h4>
             <div style={styles.row}>
               {field(t('name'), <input style={inputStyle()} value={repoForm.name} onChange={event => setRepoForm({ ...repoForm, name: event.target.value })} />)}
@@ -355,15 +370,31 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
               <input type="checkbox" checked={repoForm.autoPush} onChange={event => setRepoForm({ ...repoForm, autoPush: event.target.checked })} />{t('autoPush')}
             </label>
             <div style={styles.row}>
-              <button type="button" style={buttonStyle()} disabled={busy !== undefined || repoForm.name.trim() === ''} onClick={() => { void submitRepo() }}>{t('save')}</button>
+              <button
+                type="button"
+                style={buttonStyle()}
+                disabled={busy !== undefined || repoForm.name.trim() === ''}
+                aria-busy={busy === 'repo' ? true : undefined}
+                onClick={() => { void submitRepo() }}
+              >{busy === 'repo'
+                ? <span style={styles.buttonBusy}><Spinner />{t(editingRepoId === null ? 'savingNewRepo' : 'savingRepo')}</span>
+                : t('save')}</button>
               <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={resetRepoForm}>{t('cancel')}</button>
               {editingRepoId === null ? (
-                <button type="button" style={buttonStyle()} disabled={busy !== undefined || repoForm.location.trim() === ''} onClick={async () => {
+                <button type="button" style={buttonStyle()} disabled={busy !== undefined || repoForm.location.trim() === ''} aria-busy={busy === 'test' ? true : undefined} onClick={async () => {
                   setBusy('test')
                   try {
                     setRepoTest(await api.testConnection(repoForm.location.trim(), repoForm.credentialRef === '' ? null : repoForm.credentialRef, new AbortController().signal))
                   } catch (cause: unknown) { setRepoTest({ ok: false, message: messageOf(cause) }) } finally { setBusy(undefined) }
-                }}>{busy === 'test' ? t('testing') : t('testConnection')}</button>
+                }}>{busy === 'test' ? <span style={styles.buttonBusy}><Spinner />{t('testing')}</span> : t('testConnection')}</button>
+              ) : null}
+            </div>
+            <div role="status" aria-live="polite" aria-atomic="true" style={styles.status}>
+              {busy === 'repo' ? (
+                <span style={styles.buttonBusy}>
+                  <Spinner />
+                  <span>{t(editingRepoId === null ? 'repoSavingHint' : 'repoSavingEditHint')}</span>
+                </span>
               ) : null}
             </div>
             {repoTest === undefined ? null : <div style={repoTest.ok ? styles.notice : styles.error}>{repoTest.ok ? t('testOk') : t('testFail')}: {repoTest.message}</div>}

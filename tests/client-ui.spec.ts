@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import type { CredentialView, HostSnapshot, VicissitudePlumeApi } from '../src/client/api.ts'
+import type { CredentialView, HostSnapshot, RepoView, VicissitudePlumeApi } from '../src/client/api.ts'
 import { VicissitudePlumeRemoteError } from '../src/client/api.ts'
 import { en, zh } from '../src/client/locales.ts'
 import { SettingsPage } from '../src/client/SettingsPage.tsx'
@@ -188,5 +188,115 @@ describe('credential token guide', () => {
     expect(container.textContent).toContain(zh.credentialAdded)
     expect(container.textContent).toContain('Internal HTTPS')
     expect(container.querySelector('[role="dialog"]')?.getAttribute('aria-modal')).toBe('true')
+  })
+})
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (cause: unknown) => void } {
+  let resolve!: (value: T) => void
+  let reject!: (cause: unknown) => void
+  const promise = new Promise<T>((onResolve, onReject) => { resolve = onResolve; reject = onReject })
+  return { promise, resolve, reject }
+}
+
+const existingRepo: RepoView = {
+  repoId: 'repo_1', name: 'Existing Wiki', kind: 'local', location: '/wiki', localPath: '/wiki',
+  branch: 'main', credentialRef: null, autoPush: true, formatVersion: 1,
+  createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', recovery: null,
+  sync: { state: 'idle', lastError: null, lastErrorCode: null, lastAttemptAt: null, commitsAhead: 0 },
+  locationDisplay: '/wiki', initialized: true, currentBranch: 'main',
+  head: '0123456789012345678901234567890123456789', dirty: false, ready: true,
+  status: 'ready', lastError: null, commitsAhead: 0,
+}
+
+describe('repository save loading feedback', () => {
+  it('shows busy text, spinner and status while addRepo is pending, then closes the form after resolving', async () => {
+    const pending = deferred<HostSnapshot>()
+    let calls = 0
+    const api = stubApi({
+      state: async () => emptySnapshot,
+      addRepo: () => { calls += 1; return pending.promise },
+    })
+    const container = await renderSettings(api)
+    await click(buttonsNamed(container, zh.addRepo)[0]!)
+    expect(container.querySelector('h4')?.textContent).toBe(zh.addRepoTitle)
+    await typeInto(fieldInput(container, zh.name), 'Slow wiki')
+    await typeInto(fieldInput(container, zh.location), 'D:\\wikis\\slow')
+
+    const save = buttonsNamed(container, zh.save)[0]!
+    await click(save)
+    expect(calls).toBe(1)
+    const busyButton = container.querySelector<HTMLButtonElement>('button[aria-busy="true"]')
+    expect(busyButton).not.toBeNull()
+    expect(busyButton).toBe(save)
+    expect(busyButton?.disabled).toBe(true)
+    expect(busyButton?.textContent).toContain(zh.savingNewRepo)
+    expect(busyButton?.querySelector('.vicissitude-plume-spinner')).not.toBeNull()
+    const status = container.querySelector('[role="status"]')
+    expect(status?.getAttribute('aria-live')).toBe('polite')
+    expect(status?.textContent).toContain(zh.repoSavingHint)
+    expect(container.querySelector('h4')?.textContent).toBe(zh.addRepoTitle)
+    expect(fieldInput(container, zh.name).value).toBe('Slow wiki')
+
+    await act(async () => { pending.resolve(emptySnapshot); await pending.promise })
+    await waitFor(() => !container.textContent?.includes(zh.addRepoTitle))
+    expect(container.querySelector('button[aria-busy="true"]')).toBeNull()
+    expect(container.querySelector('.vicissitude-plume-spinner')).toBeNull()
+    expect(container.querySelector('[role="status"]')?.textContent ?? '').toBe('')
+    expect(container.textContent).toContain(zh.addRepoDone)
+  })
+
+  it('restores the add save button and keeps typed input after addRepo rejects', async () => {
+    const pending = deferred<HostSnapshot>()
+    const api = stubApi({ state: async () => emptySnapshot, addRepo: () => pending.promise })
+    const container = await renderSettings(api)
+    await click(buttonsNamed(container, zh.addRepo)[0]!)
+    await typeInto(fieldInput(container, zh.name), 'Keep me')
+    await typeInto(fieldInput(container, zh.location), 'D:\\wikis\\keep')
+    await click(buttonsNamed(container, zh.save)[0]!)
+    expect(container.querySelector('button[aria-busy="true"]')).not.toBeNull()
+
+    await act(async () => {
+      pending.reject(new VicissitudePlumeRemoteError('vicissitudePlume/WIKI_REPO_NOT_COMPATIBLE', 'remote repository is not an LLM Wiki'))
+      await pending.promise.catch(() => undefined)
+    })
+    await waitFor(() => container.textContent?.includes('remote repository is not an LLM Wiki') ?? false)
+    expect(container.textContent).toContain(zh.actionFailed)
+    expect(container.textContent).toContain('vicissitudePlume/WIKI_REPO_NOT_COMPATIBLE')
+    const save = buttonsNamed(container, zh.save)[0]!
+    expect(save.disabled).toBe(false)
+    expect(save.getAttribute('aria-busy')).toBeNull()
+    expect(save.textContent).toBe(zh.save)
+    expect(container.querySelector('.vicissitude-plume-spinner')).toBeNull()
+    expect(container.querySelector('[role="status"]')?.textContent ?? '').toBe('')
+    expect(container.querySelector('h4')?.textContent).toBe(zh.addRepoTitle)
+    expect(fieldInput(container, zh.name).value).toBe('Keep me')
+    expect(fieldInput(container, zh.location).value).toBe('D:\\wikis\\keep')
+  })
+
+  it('shows the editing-specific busy state for updateRepo and closes the form after resolving', async () => {
+    const pending = deferred<HostSnapshot>()
+    let updatedId = ''
+    const api = stubApi({
+      state: async () => ({ ...emptySnapshot, repos: [existingRepo] }),
+      updateRepo: (repoId) => { updatedId = repoId; return pending.promise },
+    })
+    const container = await renderSettings(api)
+    await click(buttonsNamed(container, zh.editRepo)[0]!)
+    expect(container.querySelector('h4')?.textContent).toBe(zh.editRepoTitle)
+    await typeInto(fieldInput(container, zh.name), 'Renamed Wiki')
+    await click(buttonsNamed(container, zh.save)[0]!)
+    expect(updatedId).toBe('repo_1')
+    const busyButton = container.querySelector<HTMLButtonElement>('button[aria-busy="true"]')
+    expect(busyButton).not.toBeNull()
+    expect(busyButton?.disabled).toBe(true)
+    expect(busyButton?.textContent).toContain(zh.savingRepo)
+    expect(busyButton?.textContent).not.toContain(zh.savingNewRepo)
+    expect(busyButton?.querySelector('.vicissitude-plume-spinner')).not.toBeNull()
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(zh.repoSavingEditHint)
+
+    await act(async () => { pending.resolve({ ...emptySnapshot, repos: [existingRepo] }); await pending.promise })
+    await waitFor(() => !container.textContent?.includes(zh.editRepoTitle))
+    expect(container.textContent).toContain(zh.repoUpdated)
+    expect(container.querySelector('button[aria-busy="true"]')).toBeNull()
   })
 })
