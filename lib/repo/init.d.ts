@@ -2,7 +2,6 @@
  * LLM Wiki repository format checks and fresh initial structure.
  * @module @trisetide/vicissitude-plume/repo/init
  */
-import type { GitIdentity } from '../types.ts';
 export declare const MINIMAL_INDEX_BODY: string;
 export declare function minimalIndexPage(): string;
 /** Write the minimal tracked structure into a fresh empty directory. */
@@ -22,7 +21,7 @@ export declare function headSummary(cwd: string, head: string, signal?: AbortSig
 /**
  * Ensure an attached existing Wiki tracks .cache/ in .gitignore (FR-STORE-01).
  * Only runs when the worktree is clean; the additive commit touches .gitignore
- * alone and follows the configured commit identity.
+ * alone and uses the repository's own Git identity configuration.
  */
-export declare function ensureGitignoreCacheRule(cwd: string, identity: GitIdentity, signal?: AbortSignal): Promise<void>;
+export declare function ensureGitignoreCacheRule(cwd: string, signal?: AbortSignal): Promise<void>;
 //# sourceMappingURL=init.d.ts.map

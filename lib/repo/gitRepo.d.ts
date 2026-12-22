@@ -3,12 +3,10 @@
  * subprocess adapter. All ref names and paths go through argument arrays.
  * @module @trisetide/vicissitude-plume/repo/gitRepo
  */
-import type { GitIdentity } from '../types.ts';
 import { type GitRunOptions } from './git.ts';
 export interface RepoGitOptions extends Pick<GitRunOptions, 'env' | 'signal' | 'timeoutMs'> {
     cwd: string;
 }
-export declare function identityArgs(identity: GitIdentity): string[];
 /** Resolve HEAD to a commit, or undefined when the repository has no commit yet. */
 export declare function headCommit(cwd: string, options?: Pick<RepoGitOptions, 'signal'>): Promise<string | undefined>;
 /** Current branch short name, or undefined for a detached HEAD / unborn branch. */

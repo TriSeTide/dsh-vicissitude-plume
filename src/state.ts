@@ -1,28 +1,23 @@
 /**
  * Atomic, secret-free plugin state documents under the plugin stateDir.
  *
- * Files: repositories.json, credentials.json, session-bindings.json,
- * workspace-defaults.json, and git-identity.json. One serialized queue owns
- * every mutation so bindings and workspace defaults never interleave.
+ * Files: repositories.json, credentials.json, session-bindings.json, and
+ * workspace-defaults.json. One serialized queue owns every mutation so
+ * bindings and workspace defaults never interleave. A legacy git-identity.json
+ * is ignored and never rewritten.
  * @module @trisetide/vicissitude-plume/state
  */
 
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { BindingEntry, CredentialMeta, GitIdentity, RepositoryRecord } from './types.ts'
-
-export const DEFAULT_IDENTITY: GitIdentity = {
-  name: 'Vicissitude-Plume',
-  email: 'vicissitude-plume@localhost',
-}
+import type { BindingEntry, CredentialMeta, RepositoryRecord } from './types.ts'
 
 export interface StateData {
   repositories: RepositoryRecord[]
   credentials: CredentialMeta[]
   bindings: Record<string, BindingEntry>
   defaults: Record<string, BindingEntry>
-  identity: GitIdentity
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -30,17 +25,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function emptyState(): StateData {
-  return { repositories: [], credentials: [], bindings: {}, defaults: {}, identity: { ...DEFAULT_IDENTITY } }
-}
-
-function normalizeIdentity(value: unknown): GitIdentity {
-  if (!isRecord(value)) return { ...DEFAULT_IDENTITY }
-  const name = value['name']
-  const email = value['email']
-  if (typeof name !== 'string' || name.trim() === '' || typeof email !== 'string' || email.trim() === '') {
-    return { ...DEFAULT_IDENTITY }
-  }
-  return { name, email }
+  return { repositories: [], credentials: [], bindings: {}, defaults: {} }
 }
 
 function normalizeEntries(value: unknown): Record<string, BindingEntry> {
@@ -142,12 +127,11 @@ export class StateStore {
 
   private async load(): Promise<void> {
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 })
-    const [repositories, credentials, bindings, defaults, identity] = await Promise.all([
+    const [repositories, credentials, bindings, defaults] = await Promise.all([
       this.readJson('repositories.json'),
       this.readJson('credentials.json'),
       this.readJson('session-bindings.json'),
       this.readJson('workspace-defaults.json'),
-      this.readJson('git-identity.json'),
     ])
     const repositoryDoc = isRecord(repositories) ? repositories : {}
     const credentialDoc = isRecord(credentials) ? credentials : {}
@@ -158,7 +142,6 @@ export class StateStore {
       credentials: normalizeCredentials(credentialDoc['credentials']),
       bindings: normalizeEntries(bindingDoc['bindings']),
       defaults: normalizeEntries(defaultDoc['defaults']),
-      identity: normalizeIdentity(isRecord(identity) ? identity['identity'] : undefined),
     }
     this.loaded = true
   }
@@ -192,9 +175,6 @@ export class StateStore {
     }
     if (JSON.stringify(previous.defaults) !== JSON.stringify(next.defaults)) {
       await this.writeAtomic('workspace-defaults.json', { version: 1, defaults: next.defaults })
-    }
-    if (JSON.stringify(previous.identity) !== JSON.stringify(next.identity)) {
-      await this.writeAtomic('git-identity.json', { version: 1, identity: next.identity })
     }
   }
 

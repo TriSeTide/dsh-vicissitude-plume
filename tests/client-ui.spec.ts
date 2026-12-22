@@ -2,17 +2,19 @@
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import type { CredentialView, HostSnapshot, RepoView, VicissitudePlumeApi } from '../src/client/api.ts'
+import type { BrowseResult, CredentialView, HostSnapshot, PageRead, PageSummary, RepoView, SearchItem, SearchResponse, VicissitudePlumeApi } from '../src/client/api.ts'
 import { VicissitudePlumeRemoteError } from '../src/client/api.ts'
 import { en, zh } from '../src/client/locales.ts'
 import { SettingsPage } from '../src/client/SettingsPage.tsx'
+import { RepoPicker } from '../src/client/RepoPicker.tsx'
+import { WikiBrowserPage } from '../src/client/WikiBrowserPage.tsx'
 
 function tOf(dict: Record<string, string>): (key: string) => string {
   return key => dict[key] ?? key
 }
 
 const emptySnapshot: HostSnapshot = {
-  repos: [], credentials: [], identity: { name: 'Tester', email: 'tester@example.com' }, stateDir: '/tmp/state',
+  repos: [], credentials: [], stateDir: '/tmp/state',
 }
 
 const httpsCredential: CredentialView = {
@@ -69,6 +71,14 @@ async function typeInto(input: HTMLInputElement, value: string): Promise<void> {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
     setter?.call(input, value)
     input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+async function selectValue(select: HTMLSelectElement, value: string): Promise<void> {
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
+    setter?.call(select, value)
+    select.dispatchEvent(new Event('change', { bubbles: true }))
   })
 }
 
@@ -298,5 +308,201 @@ describe('repository save loading feedback', () => {
     await waitFor(() => !container.textContent?.includes(zh.editRepoTitle))
     expect(container.textContent).toContain(zh.repoUpdated)
     expect(container.querySelector('button[aria-busy="true"]')).toBeNull()
+  })
+})
+
+const secondRepo: RepoView = {
+  ...existingRepo, repoId: 'repo_2', name: 'Second Wiki', location: '/wiki2', localPath: '/wiki2', locationDisplay: '/wiki2',
+}
+const pageOne: PageSummary = {
+  pageId: 'pg_one', path: 'wiki/one.md', title: 'Page One', kind: 'topic', status: 'active',
+  revision: 'a'.repeat(40), aliases: [], sources: [],
+}
+const pageTwo: PageSummary = {
+  pageId: 'pg_two', path: 'wiki/two.md', title: 'Page Two', kind: 'topic', status: 'active',
+  revision: 'b'.repeat(40), aliases: [], sources: [],
+}
+const searchItem: SearchItem = {
+  pageId: 'pg_memory', title: 'Memory Result', path: 'wiki/memory.md', revision: 'm'.repeat(40), kind: 'topic',
+  status: 'active', aliases: [], snippet: 'Match snippet', matches: ['body'], score: 1,
+}
+
+function pageSummary(pageId: string, title: string): PageSummary {
+  return { pageId, title, path: 'wiki/' + pageId + '.md', kind: 'topic', status: 'active', revision: 'c'.repeat(40), aliases: [], sources: [] }
+}
+
+function pageReadOf(page: PageSummary, body: string): PageRead {
+  return {
+    kind: 'page', pageId: page.pageId, title: page.title, path: page.path, pageKind: page.kind,
+    status: page.status, aliases: page.aliases, revision: page.revision, currentRevision: page.revision,
+    isCurrent: true, body, offset: 0, totalChars: body.length, truncated: false, nextOffset: null,
+    links: [], backlinks: [], invalidLinks: [], sources: [],
+  }
+}
+
+describe('top session repository picker menu', () => {
+  it('shows the noRepo default in a menu button, switches repositories, and exposes retry after a failure', async () => {
+    let selectedRepoId: string | null = null
+    let failNext = false
+    const repos = [existingRepo, { ...secondRepo, status: 'needs-auth' as const }]
+    const api = stubApi({
+      getSessionRepo: async (sessionId) => ({ sessionId, repoId: selectedRepoId, workspaceKey: 'ws', repos }),
+      setSessionRepo: async (sessionId, repoId) => {
+        if (failNext) {
+          failNext = false
+          throw new VicissitudePlumeRemoteError('vicissitudePlume/WIKI_REPO_UNAVAILABLE', 'repository unavailable')
+        }
+        expect(sessionId).toBe('s1')
+        selectedRepoId = repoId
+        return { sessionId, repoId, workspaceKey: 'ws', repos }
+      },
+    })
+    const container = await mount(createElement(RepoPicker, { api, t: tOf(zh), sessionId: 's1' } as never))
+    await waitFor(() => container.querySelector('button[aria-haspopup="menu"]')?.textContent?.includes(zh.noRepo) === true)
+    const chip = (): HTMLButtonElement => container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+    expect(container.querySelector('select')).toBeNull()
+    expect(chip().getAttribute('aria-expanded')).toBe('false')
+    expect(chip().getAttribute('aria-label')).toContain(zh.noRepo)
+    expect(chip().querySelector('svg')).not.toBeNull()
+
+    await click(chip())
+    expect(chip().getAttribute('aria-expanded')).toBe('true')
+    let items = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+    expect(items).toHaveLength(3)
+    expect(items[0]?.textContent).toBe(zh.noRepo)
+    expect(items[0]?.getAttribute('aria-current')).toBe('true')
+    const secondText = items.find(item => item.textContent?.includes('Second Wiki'))?.textContent ?? ''
+    expect(secondText).toContain(zh.statusNeedsAuth)
+
+    await click(items[1]!)
+    await waitFor(() => selectedRepoId === existingRepo.repoId)
+    await waitFor(() => chip().textContent?.includes(existingRepo.name) === true)
+    expect(chip().getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+
+    await click(chip())
+    items = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+    await click(items.find(item => item.textContent === zh.noRepo)!)
+    await waitFor(() => selectedRepoId === null)
+    await waitFor(() => chip().textContent?.includes(zh.noRepo) === true)
+
+    failNext = true
+    await click(chip())
+    items = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+    await click(items.find(item => item.textContent?.includes(existingRepo.name))!)
+    await waitFor(() => container.querySelector('button[aria-label^="重试"]') !== null)
+    expect(container.querySelector('button[aria-label^="重试"]')?.getAttribute('title')).toContain('repository unavailable')
+    expect(container.querySelector('button[aria-label^="重试"]')?.textContent).toBe(zh.pickerRetry)
+  })
+})
+
+describe('Wiki browser main panel', () => {
+  it('auto-loads the page list, renders the two-column main layout, and opens a page as Markdown', async () => {
+    let browseCalls = 0
+    const readCalls: string[] = []
+    const api = stubApi({
+      state: async () => ({ ...emptySnapshot, repos: [existingRepo] }),
+      browse: async (repoId, archived) => {
+        browseCalls += 1
+        expect(repoId).toBe(existingRepo.repoId)
+        expect(archived).toBe(false)
+        return { repoId, head: existingRepo.head ?? '', pages: [pageOne, pageTwo] }
+      },
+      read: async (input) => {
+        readCalls.push(input.ref)
+        return pageReadOf(input.ref === pageOne.pageId ? pageOne : pageTwo, 'Readable **Markdown** body')
+      },
+    })
+    const container = await mount(createElement(WikiBrowserPage, { api, t: tOf(zh) } as never))
+    await waitFor(() => container.textContent?.includes(pageOne.title) ?? false)
+    expect(browseCalls).toBe(1)
+    expect(container.querySelector('.vicissitude-plume-browser-layout')).not.toBeNull()
+    expect(container.querySelector('select[aria-label="Wiki 仓库"]')).not.toBeNull()
+    expect(container.querySelector('aside[aria-label="页面"]')).not.toBeNull()
+    expect(container.textContent).toContain(zh.cacheUnchecked)
+    expect(container.textContent).toContain(zh.noPageSelected)
+
+    const pageButton = Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes(pageOne.title))!
+    await click(pageButton)
+    await waitFor(() => container.textContent?.includes('Readable **Markdown** body') ?? false)
+    expect(readCalls).toEqual([pageOne.pageId])
+    expect(container.querySelector('[aria-current="page"]')?.textContent).toContain(pageOne.title)
+    expect(container.querySelector('[data-test-markdown]')).not.toBeNull()
+    expect(container.querySelectorAll('pre')).toHaveLength(0)
+    expect(container.textContent).toContain(zh.pageMeta)
+  })
+
+  it('ignores stale page-list and page-read responses after a repository or page switch', async () => {
+    const oldBrowse = deferred<BrowseResult>()
+    const newBrowse = deferred<BrowseResult>()
+    const oldPageRead = deferred<PageRead>()
+    const newPageRead = deferred<PageRead>()
+    const oldPage = pageSummary('pg_old', 'Old Page')
+    const newPageA = pageSummary('pg_new_a', 'New Page A')
+    const newPageB = pageSummary('pg_new_b', 'New Page B')
+    const api = stubApi({
+      state: async () => ({ ...emptySnapshot, repos: [existingRepo, secondRepo] }),
+      browse: (repoId) => repoId === existingRepo.repoId ? oldBrowse.promise : newBrowse.promise,
+      read: (input) => input.ref === newPageA.pageId ? oldPageRead.promise : newPageRead.promise,
+    })
+    const container = await mount(createElement(WikiBrowserPage, { api, t: tOf(zh) } as never))
+    await waitFor(() => container.querySelector('select[aria-label="Wiki 仓库"]') !== null)
+    await waitFor(() => container.textContent?.includes(zh.loadingPages) ?? false)
+    await selectValue(container.querySelector('select')!, secondRepo.repoId)
+    await waitFor(() => container.querySelector<HTMLSelectElement>('select')?.value === secondRepo.repoId)
+
+    await act(async () => { oldBrowse.resolve({ repoId: existingRepo.repoId, head: 'old', pages: [oldPage] }); await oldBrowse.promise })
+    expect(container.textContent).not.toContain(oldPage.title)
+    await act(async () => { newBrowse.resolve({ repoId: secondRepo.repoId, head: 'new', pages: [newPageA, newPageB] }); await newBrowse.promise })
+    await waitFor(() => container.textContent?.includes(newPageA.title) ?? false)
+    expect(container.textContent).not.toContain(oldPage.title)
+
+    await click(Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes(newPageA.title))!)
+    await waitFor(() => container.textContent?.includes(zh.loadingPage) ?? false)
+    await click(Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes(newPageB.title))!)
+    await act(async () => { oldPageRead.resolve(pageReadOf(newPageA, 'OLD PAGE BODY')); await oldPageRead.promise })
+    expect(container.textContent).not.toContain('OLD PAGE BODY')
+    await act(async () => { newPageRead.resolve(pageReadOf(newPageB, 'NEW PAGE BODY')); await newPageRead.promise })
+    await waitFor(() => container.textContent?.includes('NEW PAGE BODY') ?? false)
+    expect(container.textContent).not.toContain('OLD PAGE BODY')
+  })
+
+  it('searches on submit, refreshes search results on includeArchived change, and clears back to pages', async () => {
+    const browseCalls: boolean[] = []
+    const searchCalls: { query: string; includeArchived: boolean | undefined }[] = []
+    const api = stubApi({
+      state: async () => ({ ...emptySnapshot, repos: [existingRepo] }),
+      browse: async (repoId, archived) => {
+        browseCalls.push(archived)
+        return { repoId, head: existingRepo.head ?? '', pages: [pageOne] }
+      },
+      search: async (input): Promise<SearchResponse> => {
+        searchCalls.push({ query: input.query, includeArchived: input.includeArchived })
+        return { repoId: input.repoId, head: existingRepo.head ?? '', query: input.query, items: [searchItem], total: 1, index: { status: 'fresh' } }
+      },
+    })
+    const container = await mount(createElement(WikiBrowserPage, { api, t: tOf(zh) } as never))
+    await waitFor(() => container.textContent?.includes(pageOne.title) ?? false)
+    const searchInput = container.querySelector<HTMLInputElement>('input[type="search"]')!
+    await typeInto(searchInput, 'memory')
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    await waitFor(() => searchCalls.length === 1)
+    expect(searchCalls[0]).toEqual({ query: 'memory', includeArchived: false })
+    await waitFor(() => container.textContent?.includes(searchItem.title) ?? false)
+
+    const archived = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    await click(archived)
+    await waitFor(() => searchCalls.length === 2)
+    expect(searchCalls[1]).toEqual({ query: 'memory', includeArchived: true })
+
+    await typeInto(searchInput, '')
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    await waitFor(() => browseCalls.length === 2)
+    expect(browseCalls).toEqual([false, true])
+    await waitFor(() => container.textContent?.includes(pageOne.title) ?? false)
   })
 })

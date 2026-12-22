@@ -1,6 +1,6 @@
 /**
  * Vicissitude-Plume settings section: Wiki repositories, reusable Git
- * credentials (never showing secrets), and the Git commit identity.
+ * credentials (never showing secrets).
  * @module @trisetide/vicissitude-plume/client/SettingsPage
  */
 
@@ -182,7 +182,7 @@ function RepoRow(props: {
   )
 }
 
-/** Settings section for repositories, credentials and Git identity. */
+/** Settings section for repositories and Git credentials. */
 export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
   const [snapshot, setSnapshot] = useState<HostSnapshot>()
   const [loading, setLoading] = useState(true)
@@ -200,14 +200,10 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
   const [showCredentialGuide, setShowCredentialGuide] = useState(false)
   const [secretEditorId, setSecretEditorId] = useState<string | null>(null)
   const [secretValue, setSecretValue] = useState('')
-  const [identityName, setIdentityName] = useState('')
-  const [identityEmail, setIdentityEmail] = useState('')
   const mounted = useRef(true)
 
   const apply = useCallback((next: HostSnapshot): void => {
     setSnapshot(next)
-    setIdentityName(next.identity.name)
-    setIdentityEmail(next.identity.email)
   }, [])
 
   const load = useCallback(async (signal?: AbortSignal): Promise<void> => {
@@ -461,18 +457,6 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
             </div>
           </div>
         ) : null}
-      </section>
-      <section style={styles.panel}>
-        <h3 style={styles.sectionTitle}>{t('identityTitle')}</h3>
-        <div style={styles.card}>
-          <div style={styles.row}>
-            {field(t('identityName'), <input style={inputStyle()} value={identityName} onChange={event => setIdentityName(event.target.value)} />)}
-            {field(t('identityEmail'), <input style={inputStyle()} value={identityEmail} onChange={event => setIdentityEmail(event.target.value)} />)}
-          </div>
-          <div style={styles.row}>
-            <button type="button" style={buttonStyle()} disabled={busy !== undefined || identityName.trim() === '' || identityEmail.trim() === ''} onClick={() => { void run('identity', () => api.setIdentity({ name: identityName, email: identityEmail }, new AbortController().signal), 'identityUpdated') }}>{t('saveIdentity')}</button>
-          </div>
-        </div>
       </section>
       {showCredentialGuide ? <CredentialGuideDialog t={t} onClose={() => setShowCredentialGuide(false)} /> : null}
     </div>

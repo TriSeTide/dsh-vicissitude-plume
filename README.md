@@ -25,14 +25,14 @@ Vicissitude-Plume（渡尘之羽）是一个独立可安装的 DSH 插件：用�
 
 ## 功能
 
-- **设置页**（Settings 中的 “Wiki 记忆”）：添加/编辑/删除多个 Wiki 仓库、共享或独立的 HTTPS/SSH 凭据条目、连接测试、仓库状态（是否就绪、当前分支、工作区是否有改动、待推送提交数、最近错误、恢复标记）、自动 push 与重试同步；Git 提交身份（作者名/邮箱）单独配置。凭据区域提供通用 Git 托管平台的获取 Token 教程：添加 Git 凭据条目后将自动弹窗登录，无弹窗时可点击提示链接打开教程；新增凭据条目成功后自动打开教程弹窗。
+- **设置页**（Settings 中的 “Wiki 记忆”）：添加/编辑/删除多个 Wiki 仓库、共享或独立的 HTTPS/SSH 凭据条目、连接测试、仓库状态（是否就绪、当前分支、工作区是否有改动、待推送提交数、最近错误、恢复标记）、自动 push 与重试同步；仓库保存时显示保存中/正在初始化并保存的加载反馈。凭据区域提供通用 Git 托管平台的获取 Token 教程：添加 Git 凭据条目后将自动弹窗登录，无弹窗时可点击提示链接打开教程；新增凭据条目成功后自动打开教程弹窗。
 - **初始化与校验**：本地空目录/空仓库或远程空仓库创建最小结构（`llm-wiki.json`、`.gitignore`、`wiki/index.md`）并做第一次 commit（远程会 push）；已有合法 Wiki 仓库直接接入；非空普通目录或普通 Git 仓库拒绝自动初始化且不修改它们。
-- **会话选库**：仓库下拉框注册在 `conversation.input.left`（DSH 在新会话页和已有会话输入区都渲染它；不再同时注册 `conversation.hero.options` 以免新会话页出现两份选择器）；选择即时写入会话绑定和工作区最近选择，下一步模型步骤生效。
+- **顶部会话选库**：空白新会话页顶部选项行注册 `conversation.hero.options`（order 35），已有会话标题栏右侧注册 `conversation.session.header.utilities`（order 85，位于 Daybreak-Sentinel 群组选择器 order 90 左侧）。两处渲染同一 compact 的图标+文字+下拉 `Menu` 选择器（Wiki 书本 inline SVG，默认“不使用 Wiki”，显示仓库状态/不可用项，busy 禁用，失败可重试）；不注册 `conversation.input.left`，因此每页恰好一个入口且不占输入框。选择即时写入会话绑定和工作区最近选择，下一步模型步骤生效。
 - **五个全局工具**：`wiki_search`、`wiki_read`、`wiki_commit`、`wiki_history`、`wiki_lint`，中文显示名通过可选 `ctx.inject(['relentlessSword'])` → `registerToolName` 注册（无该插件时也能工作）。未选库的会话由插件通过标准会话级 `tools.restrict({ deny })` 隐藏并拒绝这五个工具；选库后释放该过滤，不覆盖工具管理插件自己的开关。
 - **提交事务**：`wiki_commit` 校验全部页面 `baseRevision`、链接、别名与来源后，在 update-ref 前持久化 pending(old,new) 对，使用临时 Git index/tree/commit 对象与 expected-old `update-ref` 原子切换 HEAD；之后只用 `git read-tree -m -u old new` 安全推进工作区（绝不 force checkout），再更新缓存。失败不产生 commit；本地用户改动永远不被覆盖，冲突或 recovery 状态返回 `WIKI_RECOVERY_CONFLICT`（可用 `repairRepo` 显式重试）。
 - **自动 push**：提交成功后若仓库有远程且开启 `autoPush`，自动非强制 push；失败保留本地 commit 并显示待同步；远程分支分叉/非快进时停下并标记 diverged，不自动 pull/merge/rebase，也不 force push。
 - **搜索缓存**：每仓库 `.cache/llm-wiki/search.sqlite` 使用 SQLite FTS5 trigram；缓存缺失、损坏或落后于 HEAD 时从 HEAD Markdown 重建；重建失败返回 `WIKI_INDEX_DEGRADED`（index degraded），绝不当作“没有记忆”。v1 只物化 `pages`/`page_fts`/`index_meta`，**未实现** `log.md`/`catalog.json`/`links` 表（链接/反链按需从 HEAD 解析，历史来自 Git）。
-- **只读浏览页**（Settings 中的 “Wiki 浏览”）：搜索、页面正文、链接/反链、来源与原文快照、版本历史与 diff、lint 结果；Client 只经 Connection RPC 访问 Host，不直接读取文件或 SQLite，也不轮询（只在本插件写入后的事件以及窗口重新聚焦时刷新）。
+- **只读浏览页**（左侧栏 “Wiki 浏览”入口，`sidebar.panellist` + `main`，id 同为 `vicissitude-plume-browser`，order 32）：全宽/全高 main 页面，桌面为可滚动/粘性页面与搜索结果列表 + 右侧阅读区，窄屏单列。首次进入/切换仓库自动加载页面并处理请求竞态，选中页面有明确加载态且旧响应不会覆盖新选择；正文由共享 `MarkdownText` 渲染，技术元数据折叠；搜索 Enter/按钮、无 query 返回页面、含归档切换会刷新当前列表/结果，链接/反链/来源、旧版/续读/历史分页与可折叠 lint 保留。Client 只经 Connection RPC 访问 Host，不直接读取文件或 SQLite，也不轮询（只在本插件写入后的事件以及窗口重新聚焦时刷新）。
 - **中英 locale**：全部界面文案提供中文与英文词典。
 
 ## 环境要求
@@ -50,17 +50,17 @@ Vicissitude-Plume（渡尘之羽）是一个独立可安装的 DSH 插件：用�
 
 ## 配置
 
-- 插件自带状态位于 `dshHomePath('vicissitude-plume')`（通过 bundle 配置 `stateDir` 传入）：`repositories.json`、`credentials.json`、`session-bindings.json`、`workspace-defaults.json`、`git-identity.json`。这些文件都不含明文访问令牌或密码。
+- 插件自带状态位于 `dshHomePath('vicissitude-plume')`（通过 bundle 配置 `stateDir` 传入）：`repositories.json`、`credentials.json`、`session-bindings.json`、`workspace-defaults.json`。这些文件都不含明文访问令牌或密码；遗留的 `git-identity.json` 不读取、不改写。
 - 每个 Wiki 仓库根目录包含 `llm-wiki.json`（`{ "format": "llm-wiki", "version": 1 }`）、`.gitignore`（排除 `.cache/`）、`wiki/**.md`、可选 `sources/` 与 `raw/`；`.cache/` 通过 `.gitignore` 与 `.git/info/exclude` 排除。
 - 凭据条目不区分仓库绑定；一个条目可被多个仓库引用，也可各自独立。HTTPS 访问令牌/密码通过 DSH credential record（scope `vicissitude-plume`）保存；SSH 使用系统 ssh-agent/known keys。远程 URL 中禁止写密码，显示和错误信息会脱敏账号段。
-- 提交身份使用独立配置（作者名/邮箱），不作为远程凭据。
+- 不保存固定的 Git 提交身份，也没有身份字段或 RPC；提交作者/提交者使用仓库自身的 Git 配置（`user.name` / `user.email`），push 仍使用所选 Git 凭据。
 
 ## 使用
 
-1. 打开 DSH Settings → “Wiki 记忆”，添加并初始化一个或多个 Wiki 仓库（本地路径或远程 URL），按需创建凭据条目并设置访问令牌，保存提交身份。
-2. 在新建会话页或已有会话输入区的“Wiki 仓库”下拉框选择仓库（或 “不使用 Wiki”）。新会话默认继承同一工作区的上次选择。
+1. 打开 DSH Settings → “Wiki 记忆”，添加并初始化一个或多个 Wiki 仓库（本地路径或远程 URL），按需创建凭据条目并设置访问令牌；初始化/保存期间按钮显示保存中反馈。
+2. 在空白新会话页顶部选项行或已有会话标题栏右侧的 Wiki 图标下拉菜单中选择仓库（默认“不使用 Wiki”）。新会话默认继承同一工作区的上次选择。
 3. 选库后，模型在下一步模型步骤获得五个 Wiki 工具；未选库或工具管理插件关闭某工具时，该工具不可用。
-4. 需要查看记忆时打开 Settings → “Wiki 浏览”。此页只读，编辑只能由模型经 `wiki_commit` 或用户直接编辑 Git 仓库完成。
+4. 需要查看记忆时打开左侧栏的 “Wiki 浏览”。此页只读，编辑只能由模型经 `wiki_commit` 或用户直接编辑 Git 仓库完成。
 
 ## 数据与权限
 
@@ -73,8 +73,8 @@ Vicissitude-Plume（渡尘之羽）是一个独立可安装的 DSH 插件：用�
 
 - Host 入口：`src/index.ts`（`name`、`inject: ['tools']`、`Config`、`apply`）。
 - Host 模块：`src/state.ts`、`src/repo/*`、`src/session/*`、`src/wiki/*`、`src/service.ts`、`src/tools.ts`。
-- Client：`src/client/index.ts`、`api.ts`、`locales.ts`、`RepoPicker.tsx`、`SettingsPage.tsx`、`WikiBrowserPage.tsx`；`tsdown` 使用随包的 DSH Client closure factory 预设（`build/`）产出 `lib/client.js`。
-- 测试：`tests/*.spec.ts` 使用真实 Git 仓库/裸远程仓库、真实状态文件、真实 DSH ToolsService/AgentLoop（testkit）与 Cordis Context；覆盖初始化、拒绝兼容性、`stateDir` 位于父 Git 工作树时的远程/本地初始化、首次自动 push 被拒后保留本地提交并标记待同步、凭据不落盘、自动 push/失败/分叉、master 分支识别、自动补 `.gitignore`、旧会话不继承与新会话继承、真实会话限制/外部 mask 交集、真实执行全部 5 个工具、工具中文名接入、提交幂等/冲突/旧版/归档恢复、update-ref 前后崩溃/recovery/竞态不覆盖、CAS、来源与 lint、缓存删除/损坏重建、Client RPC 映射与真实 Connection 响应解析、locale 完整性、服务端渲染冒烟、jsdom 无障碍教程弹窗/自动打开/表单失败保留输入与错误码消息展示。
+- Client：`src/client/index.ts`、`api.ts`、`locales.ts`、`RepoPicker.tsx`、`WikiIcon.tsx`、`SettingsPage.tsx`、`WikiBrowserPage.tsx`（共享平台模块 `@deepseek-ai/dsh-client-ui-primitives` 的 `Menu` / `MarkdownText`）；`tsdown` 使用随包的 DSH Client closure factory 预设（`build/`）产出 `lib/client.js`。
+- 测试：`tests/*.spec.ts` 使用真实 Git 仓库/裸远程仓库、真实状态文件、真实 DSH ToolsService/AgentLoop（testkit）与 Cordis Context；覆盖初始化、拒绝兼容性、`stateDir` 位于父 Git 工作树时的远程/本地初始化、首次自动 push 被拒后保留本地提交并标记待同步、凭据不落盘、自动 push/失败/分叉、master 分支识别、自动补 `.gitignore`、提交使用仓库 Git 配置且忽略 legacy `git-identity.json`、旧会话不继承与新会话继承、真实会话限制/外部 mask 交集、真实执行全部 5 个工具、工具中文名接入、提交幂等/冲突/旧版/归档恢复、update-ref 前后崩溃/recovery/竞态不覆盖、CAS、来源与 lint、缓存删除/损坏重建、Client RPC 映射与真实 Connection 响应解析、槽位注册（hero.options + header.utilities、无 input.left、main + sidebar 同 id）、RepoPicker 菜单交互、Wiki 浏览自动加载/竞态/搜索、locale 完整性、服务端渲染冒烟、jsdom 无障碍教程弹窗/自动打开/表单失败保留输入与错误码消息展示。
 
 ```sh
 pnpm run typecheck

@@ -10,7 +10,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { WikiError, errorCode, errorMessage, type WikiErrorCode } from './errors.ts'
 import { StateStore, nowIso } from './state.ts'
-import type { CredentialView, GitIdentity, RepositoryInput, RepositoryPatch, RepoView } from './types.ts'
+import type { CredentialView, RepositoryInput, RepositoryPatch, RepoView } from './types.ts'
 import { WIKI_TOOL_NAMES, WIKI_TOOL_NAME_ZH } from './types.ts'
 import { CredentialService, type CredentialInput } from './repo/credentials.ts'
 import { GitAskpass } from './repo/git.ts'
@@ -27,7 +27,6 @@ import { reconcileBeforeWrite } from './repo/reconcile.ts'
 export interface HostSnapshot {
   readonly repos: readonly RepoView[]
   readonly credentials: readonly CredentialView[]
-  readonly identity: GitIdentity
   readonly stateDir: string
 }
 
@@ -74,7 +73,6 @@ export class VicissitudePlumeService extends TypertRemoteService {
     this.credentials = new CredentialService(ctx, this.store)
     this.manager = new RepoManager({
       stateDir: config.stateDir, store: this.store, credentials: this.credentials, askpass: this.askpass,
-      identity: () => this.identityCache,
     })
     this.search = new SearchService(this.manager)
     this.wiki = new WikiService(this.manager, this.search)
@@ -83,14 +81,11 @@ export class VicissitudePlumeService extends TypertRemoteService {
     this.gate = new ToolGate(ctx, this.bindings)
   }
 
-  private identityCache: GitIdentity = { name: 'Vicissitude-Plume', email: 'vicissitude-plume@localhost' }
-
   /** Wait for state and register tools/listeners; called once from apply(). */
   async init(): Promise<void> {
     if (this.started) return
     this.started = true
     await this.store.ready
-    this.identityCache = (await this.store.read()).identity
     for (const tool of defineWikiTools(this)) {
       this.ctx.effect(() => this.ctx.tools.register(tool), `vicissitude-plume.tool:${tool.name}`)
     }
@@ -124,10 +119,6 @@ export class VicissitudePlumeService extends TypertRemoteService {
     } catch { /* host event is advisory */ }
   }
 
-  private async refreshIdentity(): Promise<void> {
-    this.identityCache = (await this.store.read()).identity
-  }
-
   /** Run a repository-mutating callback under the in-process repository lock. */
   async withRepoLock<T>(repoId: string, task: () => Promise<T>): Promise<T> {
     const previous = this.locks.get(repoId) ?? Promise.resolve()
@@ -146,7 +137,6 @@ export class VicissitudePlumeService extends TypertRemoteService {
     return {
       repos: await this.manager.listViews(),
       credentials: await this.credentials.listViews(),
-      identity: (await this.store.read()).identity,
       stateDir: this.config.stateDir,
     }
   }
@@ -277,20 +267,6 @@ export class VicissitudePlumeService extends TypertRemoteService {
     try {
       await this.credentials.delete(nonEmptyString(credentialId, 'credentialId'))
       this.emitChange('credential-deleted')
-      return await this.snapshot()
-    } catch (error: unknown) { fail(error) }
-  }
-
-  /** Configure the Git commit identity (author/committer, separate from credentials). */
-  @Remote('setIdentity')
-  async setIdentity(input: { name: string; email: string }): Promise<HostSnapshot> {
-    try {
-      const name = nonEmptyString(input.name, 'name')
-      const email = nonEmptyString(input.email, 'email')
-      if (!email.includes('@') || /[\r\n]/.test(email) || /[\r\n]/.test(name)) throw new WikiError('WIKI_INVALID_INPUT', 'identity email must look like an email address')
-      await this.store.mutate((draft) => { draft.identity = { name, email } })
-      await this.refreshIdentity()
-      this.emitChange('identity-updated')
       return await this.snapshot()
     } catch (error: unknown) { fail(error) }
   }

@@ -53,11 +53,6 @@ export interface CredentialMeta {
   readonly updatedAt: string
 }
 
-export interface GitIdentity {
-  readonly name: string
-  readonly email: string
-}
-
 export interface BindingEntry {
   readonly repoId: string | null
   readonly updatedAt: string

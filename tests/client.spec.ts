@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
@@ -8,10 +9,11 @@ import { en, zh } from '../src/client/locales.ts'
 import { RepoPicker } from '../src/client/RepoPicker.tsx'
 import { SettingsPage } from '../src/client/SettingsPage.tsx'
 import { WikiBrowserPage } from '../src/client/WikiBrowserPage.tsx'
+import { apply as applyClient, BROWSER_PANEL_ID } from '../src/client/index.ts'
 
 type Rpc = Parameters<typeof createVicissitudePlumeApi>[0]
 
-function fakeRpc(value: unknown = { repos: [], credentials: [], identity: { name: 'A', email: 'a@b.c' }, stateDir: '/tmp/state' }) {
+function fakeRpc(value: unknown = { repos: [], credentials: [], stateDir: '/tmp/state' }) {
   const calls: { endpoint: string; payload: unknown }[] = []
   const rpc: Rpc = {
     call: async (_channel, endpoint, payload) => {
@@ -43,7 +45,6 @@ describe('vicissitudePlume client RPC adapter', () => {
     await api.setCredentialSecret('cred_1', 's3cret', signal)
     await api.clearCredentialSecret('cred_1', signal)
     await api.deleteCredential('cred_1', signal)
-    await api.setIdentity({ name: 'A', email: 'a@b.c' }, signal)
     await api.getSessionRepo('s1', signal)
     await api.setSessionRepo('s1', 'repo_1', signal)
     await api.browse('repo_1', true, signal)
@@ -55,14 +56,14 @@ describe('vicissitudePlume client RPC adapter', () => {
       ENDPOINTS.state, ENDPOINTS.addRepo, ENDPOINTS.updateRepo, ENDPOINTS.deleteRepo, ENDPOINTS.retrySync,
       ENDPOINTS.testConnection, ENDPOINTS.testRepo, ENDPOINTS.addCredential, ENDPOINTS.updateCredential,
       ENDPOINTS.setCredentialSecret, ENDPOINTS.clearCredentialSecret, ENDPOINTS.deleteCredential,
-      ENDPOINTS.setIdentity, ENDPOINTS.getSessionRepo, ENDPOINTS.setSessionRepo, ENDPOINTS.browse,
+      ENDPOINTS.getSessionRepo, ENDPOINTS.setSessionRepo, ENDPOINTS.browse,
       ENDPOINTS.browserSearch, ENDPOINTS.browserRead, ENDPOINTS.browserHistory, ENDPOINTS.browserLint,
     ])
     expect(calls[1]?.payload).toEqual({ args: { input: { name: 'N', location: '/tmp/x' } } })
     expect(calls[3]?.payload).toEqual({ args: { repoId: 'repo_1' } })
-    expect(calls[13]?.payload).toEqual({ args: { sessionId: 's1' } })
-    expect(calls[14]?.payload).toEqual({ args: { input: { sessionId: 's1', repoId: 'repo_1' } } })
-    expect(calls[19]?.payload).toEqual({ args: { input: { repoId: 'repo_1' } } })
+    expect(calls[12]?.payload).toEqual({ args: { sessionId: 's1' } })
+    expect(calls[13]?.payload).toEqual({ args: { input: { sessionId: 's1', repoId: 'repo_1' } } })
+    expect(calls[18]?.payload).toEqual({ args: { input: { repoId: 'repo_1' } } })
   })
 
   it('surfaces Host error codes as VicissitudePlumeRemoteError', async () => {
@@ -78,7 +79,6 @@ describe('vicissitudePlume client RPC adapter', () => {
     const snapshot = normalizeSnapshot({ repos: [{ repoId: 'r' }], extra: true })
     expect(snapshot.repos).toHaveLength(1)
     expect(snapshot.credentials).toEqual([])
-    expect(snapshot.identity).toEqual({ name: '', email: '' })
     const picker = normalizePicker({ sessionId: 's', repoId: null, repos: [] })
     expect(picker.repoId).toBeNull()
     expect(picker.workspaceKey).toBe('')
@@ -106,6 +106,41 @@ describe('client locale completeness and component smoke rendering', () => {
     expect(settings).toContain('加载中')
     const browser = renderToStaticMarkup(createElement(WikiBrowserPage, { api, t: tOf(en) } as never))
     expect(browser).toContain('Read-only Wiki browser')
-    expect(browser).toContain('Choose a Wiki repository.')
+    expect(browser).toContain('Loading…')
+  })
+
+  it('registers two complementary picker seats, one settings section, and a matching main/sidebar browser pair', () => {
+    const entries: { name: string; options: Record<string, unknown>; component: unknown }[] = []
+    const ctx = {
+      get: (key: string): unknown => key === 'connection'
+        ? { rpc: { call: async () => ({ ok: true, value: {} }) } }
+        : undefined,
+      effect: (task: () => unknown): (() => void) => { task(); return () => undefined },
+      locale: { register: () => () => undefined, bind: () => (key: string) => (zh as Record<string, string>)[key] ?? key },
+      slots: {
+        inject: (_name: string, task: () => unknown): (() => void) => { task(); return () => undefined },
+        register: (options: Record<string, unknown>, component: unknown): (() => void) => {
+          entries.push({ name: String(options['name']), options, component })
+          return () => undefined
+        },
+      },
+    }
+    applyClient(ctx as never)
+    const byName = (name: string) => entries.filter(entry => entry.name === name)
+    expect(entries.map(entry => entry.name).sort()).toEqual([
+      'conversation.hero.options', 'conversation.session.header.utilities', 'main', 'settings.section', 'sidebar.panellist',
+    ].sort())
+    expect(byName('conversation.input.left')).toHaveLength(0)
+    expect(byName('settings.section').map(entry => entry.options['id'])).toEqual(['vicissitude-plume'])
+    const settingsLabel = byName('settings.section')[0]!.options['label'] as () => string
+    expect(settingsLabel()).toBe(zh.navMemory)
+    const main = byName('main')[0]!
+    const sidebar = byName('sidebar.panellist')[0]!
+    expect(main.options['key']).toBe(BROWSER_PANEL_ID)
+    expect(sidebar.options['id']).toBe(BROWSER_PANEL_ID)
+    expect(sidebar.options['order']).toBe(32)
+    expect((sidebar.options['label'] as () => string)()).toBe(zh.navBrowser)
+    expect(byName('conversation.session.header.utilities')[0]!.options['order']).toBe(85)
+    expect(byName('conversation.hero.options')[0]!.options['order']).toBe(35)
   })
 })

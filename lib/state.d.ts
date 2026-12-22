@@ -1,19 +1,18 @@
 /**
  * Atomic, secret-free plugin state documents under the plugin stateDir.
  *
- * Files: repositories.json, credentials.json, session-bindings.json,
- * workspace-defaults.json, and git-identity.json. One serialized queue owns
- * every mutation so bindings and workspace defaults never interleave.
+ * Files: repositories.json, credentials.json, session-bindings.json, and
+ * workspace-defaults.json. One serialized queue owns every mutation so
+ * bindings and workspace defaults never interleave. A legacy git-identity.json
+ * is ignored and never rewritten.
  * @module @trisetide/vicissitude-plume/state
  */
-import type { BindingEntry, CredentialMeta, GitIdentity, RepositoryRecord } from './types.ts';
-export declare const DEFAULT_IDENTITY: GitIdentity;
+import type { BindingEntry, CredentialMeta, RepositoryRecord } from './types.ts';
 export interface StateData {
     repositories: RepositoryRecord[];
     credentials: CredentialMeta[];
     bindings: Record<string, BindingEntry>;
     defaults: Record<string, BindingEntry>;
-    identity: GitIdentity;
 }
 /** One serialized multi-document state store. */
 export declare class StateStore {

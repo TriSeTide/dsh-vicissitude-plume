@@ -1,12 +1,13 @@
 import { join } from 'node:path'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import * as VicissitudePlume from '../src/index.ts'
 import { WIKI_TOOL_NAME_ZH, WIKI_TOOL_NAMES } from '../src/types.ts'
-import { MemoryCredentials } from './helpers.ts'
+import { VicissitudePlumeService } from '../src/service.ts'
+import { createHarness, MemoryCredentials } from './helpers.ts'
 
 describe('plugin mount and disposal with the real DSH tool registry', () => {
   it('exposes the five tools in the real ToolsService and removes every registration on unload', async () => {
@@ -35,4 +36,15 @@ describe('plugin mount and disposal with the real DSH tool registry', () => {
       await rm(stateDir, { recursive: true, force: true }).catch(() => undefined)
     }
   }, 60_000)
+
+  it('exposes no plugin-level Git commit identity in snapshots or RPC', async () => {
+    const h = await createHarness()
+    onTestFinished(h.cleanup)
+    const service = new VicissitudePlumeService(h.ctx, { stateDir: h.stateDir })
+    await service.store.ready
+    const snapshot = await service.state()
+    expect('identity' in snapshot).toBe(false)
+    expect('setIdentity' in service).toBe(false)
+    expect('getIdentity' in service.manager).toBe(false)
+  })
 })

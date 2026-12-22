@@ -6,16 +6,11 @@
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import type { GitIdentity } from '../types.ts'
 import { WikiError } from '../errors.ts'
 import { gitText, runGit, type GitRunOptions } from './git.ts'
 
 export interface RepoGitOptions extends Pick<GitRunOptions, 'env' | 'signal' | 'timeoutMs'> {
   cwd: string
-}
-
-export function identityArgs(identity: GitIdentity): string[] {
-  return ['-c', `user.name=${identity.name}`, '-c', `user.email=${identity.email}`]
 }
 
 /** Resolve HEAD to a commit, or undefined when the repository has no commit yet. */

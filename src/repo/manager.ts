@@ -12,14 +12,13 @@ import { realpath } from 'node:fs/promises'
 import { WikiError, errorCode, errorMessage } from '../errors.ts'
 import { nowIso, type StateStore } from '../state.ts'
 import type {
-  GitIdentity, PendingReconcile, RepositoryInput, RepositoryPatch, RepositoryRecord, RepoView, SyncState,
+  PendingReconcile, RepositoryInput, RepositoryPatch, RepositoryRecord, RepoView, SyncState,
 } from '../types.ts'
 import { CredentialService } from './credentials.ts'
 import { RepoGit } from './exec.ts'
 import { GitAskpass, redactLocation, redactText, runGit, classifyGitFailure } from './git.ts'
 import {
   commitsAhead, currentBranch, ensureCacheExcluded, headCommit, listTree, readBlobs, worktreeStatus,
-  identityArgs,
 } from './gitRepo.ts'
 import { assertCompatibleWiki, ensureGitignoreCacheRule, validateWikiRevision, writeInitialWikiFiles } from './init.ts'
 
@@ -86,7 +85,6 @@ export interface RepoManagerDeps {
   readonly store: StateStore
   readonly credentials: CredentialService
   readonly askpass: GitAskpass
-  readonly identity: () => GitIdentity
 }
 
 export interface ConnectionTestResult {
@@ -100,11 +98,6 @@ export class RepoManager {
 
   constructor(private readonly deps: RepoManagerDeps) {
     this.reposDir = join(deps.stateDir, 'repos')
-  }
-
-  /** Current configurable commit identity. */
-  getIdentity(): GitIdentity {
-    return this.deps.identity()
   }
 
   /** Absolute plugin state directory. */
@@ -302,10 +295,10 @@ export class RepoManager {
       if (initializedNow) {
         await writeInitialWikiFiles(localPath)
         await runGit(['add', '-A'], { cwd: localPath })
-        await commitInitial(localPath, this.deps.identity())
+        await commitInitial(localPath)
         head = await headCommit(localPath)
       }
-      if (head !== undefined) await ensureGitignoreCacheRule(localPath, this.deps.identity())
+      if (head !== undefined) await ensureGitignoreCacheRule(localPath)
       await ensureCacheExcluded(localPath)
       const now = nowIso()
       const record: RepositoryRecord = {
@@ -347,7 +340,7 @@ export class RepoManager {
       if (refLines.length === 0) {
         await writeInitialWikiFiles(localPath)
         await runGit(['add', '-A'], { cwd: localPath })
-        await commitInitial(localPath, this.deps.identity())
+        await commitInitial(localPath)
       } else {
         const heads = refLines.map(line => line.split('\t')[1] ?? '').filter(name => name.startsWith('refs/heads/')).map(name => name.slice('refs/heads/'.length))
         if (basics.branch === undefined) {
@@ -378,7 +371,7 @@ export class RepoManager {
         await runner.run(['checkout', '-B', branch, fetchedRef], { timeoutMs: 120_000 })
         await runner.run(['branch', '--set-upstream-to', `origin/${branch}`, branch], { allowNonZero: true })
       }
-      await ensureGitignoreCacheRule(localPath, this.deps.identity())
+      await ensureGitignoreCacheRule(localPath)
       await ensureCacheExcluded(localPath)
       await this.deps.store.mutate((draft) => { draft.repositories.push(record) })
       registered = true
@@ -599,8 +592,8 @@ export class RepoManager {
   }
 }
 
-async function commitInitial(cwd: string, identity: GitIdentity): Promise<void> {
+async function commitInitial(cwd: string): Promise<void> {
   await runGit([
-    ...identityArgs(identity), 'commit', '--no-verify', '-m', 'Initialize LLM Wiki',
+    'commit', '--no-verify', '-m', 'Initialize LLM Wiki',
   ], { cwd, timeoutMs: 120_000 })
 }

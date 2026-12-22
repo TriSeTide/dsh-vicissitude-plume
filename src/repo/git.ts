@@ -147,7 +147,6 @@ export function classifyGitFailure(stderr: string): 'WIKI_AUTH_FAILED' | 'WIKI_G
     || text.includes('access denied')
     || text.includes('repository not found')
     || text.includes('invalid username or password')
-    || text.includes('please tell me who you are')
   ) return 'WIKI_AUTH_FAILED'
   return 'WIKI_GIT_FAILED'
 }

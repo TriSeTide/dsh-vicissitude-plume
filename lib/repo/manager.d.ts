@@ -4,7 +4,7 @@
  * @module @trisetide/vicissitude-plume/repo/manager
  */
 import { type StateStore } from '../state.ts';
-import type { GitIdentity, PendingReconcile, RepositoryInput, RepositoryPatch, RepositoryRecord, RepoView, SyncState } from '../types.ts';
+import type { PendingReconcile, RepositoryInput, RepositoryPatch, RepositoryRecord, RepoView, SyncState } from '../types.ts';
 import { CredentialService } from './credentials.ts';
 import { GitAskpass } from './git.ts';
 /** Whether a location string denotes a remote (or URL) rather than a local path. */
@@ -16,7 +16,6 @@ export interface RepoManagerDeps {
     readonly store: StateStore;
     readonly credentials: CredentialService;
     readonly askpass: GitAskpass;
-    readonly identity: () => GitIdentity;
 }
 export interface ConnectionTestResult {
     readonly ok: boolean;
@@ -27,8 +26,6 @@ export declare class RepoManager {
     private readonly deps;
     private readonly reposDir;
     constructor(deps: RepoManagerDeps);
-    /** Current configurable commit identity. */
-    getIdentity(): GitIdentity;
     /** Absolute plugin state directory. */
     get stateDir(): string;
     private gitFor;

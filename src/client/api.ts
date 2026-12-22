@@ -50,11 +50,9 @@ export interface CredentialView {
   readonly secretSet: boolean
 }
 
-export interface GitIdentity { readonly name: string; readonly email: string }
 export interface HostSnapshot {
   readonly repos: readonly RepoView[]
   readonly credentials: readonly CredentialView[]
-  readonly identity: GitIdentity
   readonly stateDir: string
 }
 export interface PickerSnapshot {
@@ -135,7 +133,7 @@ export const ENDPOINTS = {
   testConnection: 'vicissitudePlume/testConnection', testRepo: 'vicissitudePlume/testRepo',
   addCredential: 'vicissitudePlume/addCredential', updateCredential: 'vicissitudePlume/updateCredential',
   setCredentialSecret: 'vicissitudePlume/setCredentialSecret', clearCredentialSecret: 'vicissitudePlume/clearCredentialSecret',
-  deleteCredential: 'vicissitudePlume/deleteCredential', setIdentity: 'vicissitudePlume/setIdentity',
+  deleteCredential: 'vicissitudePlume/deleteCredential',
   getSessionRepo: 'vicissitudePlume/getSessionRepo', setSessionRepo: 'vicissitudePlume/setSessionRepo',
   browse: 'vicissitudePlume/browse', browserSearch: 'vicissitudePlume/browserSearch',
   browserRead: 'vicissitudePlume/browserRead', browserHistory: 'vicissitudePlume/browserHistory', browserLint: 'vicissitudePlume/browserLint',
@@ -150,7 +148,6 @@ export function normalizeSnapshot(value: unknown): HostSnapshot {
   return {
     repos: Array.isArray(raw['repos']) ? raw['repos'] as RepoView[] : [],
     credentials: Array.isArray(raw['credentials']) ? raw['credentials'] as CredentialView[] : [],
-    identity: (raw['identity'] as GitIdentity | undefined) ?? { name: '', email: '' },
     stateDir: typeof raw['stateDir'] === 'string' ? raw['stateDir'] : '',
   }
 }
@@ -179,7 +176,6 @@ export interface VicissitudePlumeApi {
   setCredentialSecret(credentialId: string, secret: string, signal: AbortSignal): Promise<HostSnapshot>
   clearCredentialSecret(credentialId: string, signal: AbortSignal): Promise<HostSnapshot>
   deleteCredential(credentialId: string, signal: AbortSignal): Promise<HostSnapshot>
-  setIdentity(input: GitIdentity, signal: AbortSignal): Promise<HostSnapshot>
   getSessionRepo(sessionId: string, signal: AbortSignal): Promise<PickerSnapshot>
   setSessionRepo(sessionId: string, repoId: string | null, signal: AbortSignal): Promise<PickerSnapshot>
   browse(repoId: string, includeArchived: boolean, signal: AbortSignal): Promise<BrowseResult>
@@ -212,7 +208,6 @@ export function createVicissitudePlumeApi(rpc: Pick<ClientConnectionRpc, 'call'>
     setCredentialSecret: async (credentialId, secret, signal) => snapshot(ENDPOINTS.setCredentialSecret, { input: { credentialId, secret } }, signal),
     clearCredentialSecret: async (credentialId, signal) => snapshot(ENDPOINTS.clearCredentialSecret, { credentialId }, signal),
     deleteCredential: async (credentialId, signal) => snapshot(ENDPOINTS.deleteCredential, { credentialId }, signal),
-    setIdentity: async (input, signal) => snapshot(ENDPOINTS.setIdentity, { input }, signal),
     getSessionRepo: async (sessionId, signal) => normalizePicker(await invoke(ENDPOINTS.getSessionRepo, { sessionId }, signal)),
     setSessionRepo: async (sessionId, repoId, signal) => normalizePicker(await invoke(ENDPOINTS.setSessionRepo, { input: { sessionId, repoId } }, signal)),
     browse: async (repoId, includeArchived, signal) => {

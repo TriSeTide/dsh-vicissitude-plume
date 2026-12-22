@@ -12,7 +12,7 @@ import { WikiError, errorMessage } from '../errors.ts'
 import type { RepoManager } from '../repo/manager.ts'
 import {
   commitInfo, currentBranch, headCommit, listTree, parseTrailers, readBlobs,
-  worktreeStatus, identityArgs, type CommitInfo,
+  worktreeStatus, type CommitInfo,
 } from '../repo/gitRepo.ts'
 import { finishCommitReconcile, reconcileBeforeWrite } from '../repo/reconcile.ts'
 import { runGit } from '../repo/git.ts'
@@ -426,7 +426,6 @@ export async function executeWikiCommit(ctx: CommitContext, input: WikiCommitInp
   }
   const snapshot = await loadSnapshot(ctx.manager, ctx.repoId, head, signal)
   const prepared = preparePages(input.operations as CommitOperationInput[], snapshot)
-  const identity = ctx.manager.getIdentity()
   const cacheDir = cacheDirFor(cwd)
   await mkdir(cacheDir, { recursive: true })
   const token = `${String(process.pid)}-${Date.now().toString(36)}`
@@ -455,13 +454,9 @@ export async function executeWikiCommit(ctx: CommitContext, input: WikiCommitInp
     lines.push(`Actor-Session: ${ctx.sessionId}`, `Idempotency-Key: ${key}`, `Request-Fingerprint: ${fingerprint}`)
     const message = `${lines.join('\n')}\n`
     await writeFile(messageFile, message, 'utf8')
-    const identityEnv: Record<string, string> = {
-      GIT_AUTHOR_NAME: identity.name, GIT_AUTHOR_EMAIL: identity.email,
-      GIT_COMMITTER_NAME: identity.name, GIT_COMMITTER_EMAIL: identity.email,
-    }
     const commitOutput = await runGit([
-      ...identityArgs(identity), 'commit-tree', tree, '-p', head, '-F', messageFile,
-    ], { cwd, env: identityEnv, ...signalOption })
+      'commit-tree', tree, '-p', head, '-F', messageFile,
+    ], { cwd, ...signalOption })
     const newCommit = commitOutput.stdout.toString('utf8').trim()
     // Persist the intended switch BEFORE update-ref so a crash at any point leaves a recoverable pending pair.
     await ctx.manager.setPendingReconcile(ctx.repoId, { oldHead: head, newHead: newCommit })

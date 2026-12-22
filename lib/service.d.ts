@@ -8,7 +8,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import { StateStore } from './state.ts';
-import type { CredentialView, GitIdentity, RepositoryInput, RepositoryPatch, RepoView } from './types.ts';
+import type { CredentialView, RepositoryInput, RepositoryPatch, RepoView } from './types.ts';
 import { WIKI_TOOL_NAMES } from './types.ts';
 import { CredentialService, type CredentialInput } from './repo/credentials.ts';
 import { GitAskpass } from './repo/git.ts';
@@ -22,7 +22,6 @@ import { type WikiCommitInput, type WikiCommitResult } from './wiki/commit.ts';
 export interface HostSnapshot {
     readonly repos: readonly RepoView[];
     readonly credentials: readonly CredentialView[];
-    readonly identity: GitIdentity;
     readonly stateDir: string;
 }
 export interface PickerSnapshot {
@@ -51,11 +50,9 @@ export declare class VicissitudePlumeService extends TypertRemoteService {
     constructor(ctx: Context, config: {
         readonly stateDir: string;
     });
-    private identityCache;
     /** Wait for state and register tools/listeners; called once from apply(). */
     init(): Promise<void>;
     private emitChange;
-    private refreshIdentity;
     /** Run a repository-mutating callback under the in-process repository lock. */
     withRepoLock<T>(repoId: string, task: () => Promise<T>): Promise<T>;
     private snapshot;
@@ -96,11 +93,6 @@ export declare class VicissitudePlumeService extends TypertRemoteService {
     clearCredentialSecret(credentialId: string): Promise<HostSnapshot>;
     /** Delete an unreferenced credential profile and its stored secret. */
     deleteCredential(credentialId: string): Promise<HostSnapshot>;
-    /** Configure the Git commit identity (author/committer, separate from credentials). */
-    setIdentity(input: {
-        name: string;
-        email: string;
-    }): Promise<HostSnapshot>;
     /** Resolve a Session's selected repository, inheriting the workspace default when new. */
     getSessionRepo(sessionId: string): Promise<PickerSnapshot>;
     /** Change one Session's repository and update the workspace default; null means no Wiki. */

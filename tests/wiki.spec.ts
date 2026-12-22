@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { onTestFinished } from 'vitest'
 import { describe, expect, it } from 'vitest'
-import { createHarness, commitAll, git } from './helpers.ts'
+import { createHarness, commitAll, git, withoutGitIdentity } from './helpers.ts'
 import { executeWikiCommit } from '../src/wiki/commit.ts'
 
 async function localRepo() {
@@ -221,5 +221,35 @@ describe('search cache, sources and lint (AC-05, AC-09, AC-11)', () => {
     expect(search.index.status).toBe('rebuilt')
     expect(await git(localPath, ['diff', '--stat'])).toBe('')
     expect(await readFile(join(localPath, 'sources', 'src_demo.json'), 'utf8')).toContain('src_demo')
+  })
+})
+
+describe('wiki_commit uses the repository Git identity', () => {
+  it('fails with Git original error without identity, then commits with the local Git config', async () => {
+    const { h, ctx, repoId, localPath } = await localRepo()
+    const headBefore = await git(localPath, ['rev-parse', 'HEAD'])
+    const input = {
+      idempotencyKey: 'identity-check',
+      operations: [{ op: 'create', title: 'Identity', path: 'wiki/identity.md', body: 'Identity body.\n' }],
+    }
+    let failure: unknown
+    await withoutGitIdentity(async () => {
+      try {
+        await executeWikiCommit(ctx, input)
+      } catch (error: unknown) {
+        failure = error
+      }
+    })
+    expect(failure).toMatchObject({ code: 'WIKI_GIT_FAILED' })
+    expect(String((failure as Error).message)).toContain('Please tell me who you are')
+    expect(await git(localPath, ['rev-parse', 'HEAD'])).toBe(headBefore)
+    expect((await h.manager.requireRecord(repoId)).pendingReconcile).toBeNull()
+    await git(localPath, ['config', '--local', 'user.name', 'Local Wiki Author'])
+    await git(localPath, ['config', '--local', 'user.email', 'local-wiki@example.com'])
+    const committed = await executeWikiCommit(ctx, input)
+    expect(committed.replayed).toBe(false)
+    expect(await git(localPath, ['rev-parse', 'HEAD'])).toBe(committed.changeSetId)
+    expect(await git(localPath, ['log', '-1', '--format=%an|%ae|%cn|%ce']))
+      .toBe('Local Wiki Author|local-wiki@example.com|Local Wiki Author|local-wiki@example.com')
   })
 })

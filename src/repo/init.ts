@@ -7,9 +7,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { WikiError } from '../errors.ts'
 import { newPageId, parseWikiFormat, serializePage, WIKI_FORMAT_JSON } from '../wiki/pages.ts'
-import { commitInfo, identityArgs, listTree, readObject, worktreeStatus } from './gitRepo.ts'
+import { commitInfo, listTree, readObject, worktreeStatus } from './gitRepo.ts'
 import { runGit } from './git.ts'
-import type { GitIdentity } from '../types.ts'
 
 export const MINIMAL_INDEX_BODY = [
   '# Index',
@@ -70,9 +69,9 @@ export async function headSummary(cwd: string, head: string, signal?: AbortSigna
 /**
  * Ensure an attached existing Wiki tracks .cache/ in .gitignore (FR-STORE-01).
  * Only runs when the worktree is clean; the additive commit touches .gitignore
- * alone and follows the configured commit identity.
+ * alone and uses the repository's own Git identity configuration.
  */
-export async function ensureGitignoreCacheRule(cwd: string, identity: GitIdentity, signal?: AbortSignal): Promise<void> {
+export async function ensureGitignoreCacheRule(cwd: string, signal?: AbortSignal): Promise<void> {
   const signalOption = signal === undefined ? {} : { signal }
   const show = await runGit(['show', 'HEAD:.gitignore'], { cwd, allowNonZero: true, ...signalOption })
   const tracked = show.code === 0 ? show.stdout.toString('utf8') : ''
@@ -87,7 +86,7 @@ export async function ensureGitignoreCacheRule(cwd: string, identity: GitIdentit
   await writeFile(file, `${previous}${suffix}.cache/\n`, 'utf8')
   await runGit(['add', '--', '.gitignore'], { cwd, ...signalOption })
   try {
-    await runGit([...identityArgs(identity), 'commit', '--no-verify', '-m', 'chore: ignore LLM Wiki cache', '--', '.gitignore'], { cwd, timeoutMs: 120_000, ...signalOption })
+    await runGit(['commit', '--no-verify', '-m', 'chore: ignore LLM Wiki cache', '--', '.gitignore'], { cwd, timeoutMs: 120_000, ...signalOption })
   } catch (error: unknown) {
     await runGit(['reset', '-q', '--', '.gitignore'], { cwd, allowNonZero: true, ...signalOption })
     await writeFile(file, previous, 'utf8').catch(() => undefined)

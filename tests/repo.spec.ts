@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { onTestFinished } from 'vitest'
 import { describe, expect, it } from 'vitest'
-import { createHarness, commitAll, createBareRemote, git } from './helpers.ts'
+import { createHarness, commitAll, createBareRemote, git, withoutGitIdentity } from './helpers.ts'
+import { StateStore } from '../src/state.ts'
 import { executeWikiCommit } from '../src/wiki/commit.ts'
 import { isDivergedPushFailure } from '../src/repo/manager.ts'
 import { redactLocation } from '../src/repo/git.ts'
@@ -341,5 +342,69 @@ describe('auto push, pending sync and diverged remote (AC-08)', () => {
     expect(retried.status).toBe('diverged')
     expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(foreign)
     expect(first.replayed).toBe(false)
+  })
+})
+
+describe('Git commit identity follows repository configuration', () => {
+  it('uses Git configured identity for the initial commit and ignores a legacy plugin identity file', async () => {
+    const h = await createHarness()
+    onTestFinished(h.cleanup)
+    const legacy = join(h.stateDir, 'git-identity.json')
+    const legacyText = JSON.stringify({ version: 1, identity: { name: 'Legacy Plugin', email: 'legacy@plugin.invalid' } })
+    await writeFile(legacy, legacyText)
+    const reloaded = new StateStore(h.stateDir)
+    await reloaded.ready
+    expect('identity' in (await reloaded.read())).toBe(false)
+    expect('identity' in (await h.store.read())).toBe(false)
+    const local = join(h.root, 'configured-wiki')
+    const view = await h.manager.addRepository({ name: 'Configured Wiki', location: local })
+    expect(view.ready).toBe(true)
+    expect(await git(local, ['log', '-1', '--format=%an|%ae|%cn|%ce']))
+      .toBe('Test User|test@example.com|Test User|test@example.com')
+    await expect(git(local, ['config', '--local', '--get-regexp', '^user\\.'])).rejects.toThrow()
+    expect(await readFile(legacy, 'utf8')).toBe(legacyText)
+  })
+
+  it('uses an existing repository local Git identity for initialization and .gitignore repair', async () => {
+    const h = await createHarness()
+    onTestFinished(h.cleanup)
+    const local = join(h.root, 'local-identity-wiki')
+    await mkdir(local)
+    await git(local, ['init', '-b', 'main'])
+    await git(local, ['config', 'user.name', 'Local Author'])
+    await git(local, ['config', 'user.email', 'local@example.com'])
+    const view = await h.manager.addRepository({ name: 'Local identity', location: local })
+    expect(view.ready).toBe(true)
+    expect(await git(local, ['log', '-1', '--format=%an|%ae|%cn|%ce']))
+      .toBe('Local Author|local@example.com|Local Author|local@example.com')
+    await rm(join(local, '.gitignore'))
+    await commitAll(local, 'remove gitignore to emulate an older wiki')
+    const h2 = await createHarness()
+    onTestFinished(h2.cleanup)
+    const attached = await h2.manager.addRepository({ name: 'Attached', location: local })
+    expect(attached.ready).toBe(true)
+    expect(await git(local, ['log', '-1', '--format=%s'])).toBe('chore: ignore LLM Wiki cache')
+    expect(await git(local, ['log', '-1', '--format=%an|%ae|%cn|%ce']))
+      .toBe('Local Author|local@example.com|Local Author|local@example.com')
+    expect(await git(local, ['config', '--local', '--get', 'user.name'])).toBe('Local Author')
+    expect(await git(local, ['config', '--local', '--get', 'user.email'])).toBe('local@example.com')
+  })
+
+  it('surfaces the original Git error when no commit identity is configured', async () => {
+    const h = await createHarness()
+    onTestFinished(h.cleanup)
+    const local = join(h.root, 'no-identity-wiki')
+    let failure: unknown
+    await withoutGitIdentity(async () => {
+      try {
+        await h.manager.addRepository({ name: 'No identity', location: local })
+      } catch (error: unknown) {
+        failure = error
+      }
+    })
+    expect(failure).toMatchObject({ code: 'WIKI_GIT_FAILED' })
+    expect(String((failure as Error).message)).toContain('Please tell me who you are')
+    expect((await h.store.read()).repositories).toHaveLength(0)
+    await expect(git(local, ['rev-parse', '--verify', 'HEAD'])).rejects.toThrow()
   })
 })
