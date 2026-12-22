@@ -1,0 +1,237 @@
+/**
+ * Browser-side Remote adapter for Vicissitude-Plume.
+ * All data comes from Host RPC endpoints `vicissitudePlume/*`; the client
+ * never reads repository files, Git, or the SQLite cache directly.
+ * @module @trisetide/vicissitude-plume/client/api
+ */
+
+import type { ClientConnectionRpc } from '@deepseek-ai/dsh-client-connection/client'
+
+export interface SyncState {
+  readonly state: 'idle' | 'pending' | 'synced' | 'failed' | 'diverged'
+  readonly lastError: string | null
+  readonly lastErrorCode: string | null
+  readonly lastAttemptAt: string | null
+  readonly commitsAhead: number
+}
+
+export interface RepoView {
+  readonly repoId: string
+  readonly name: string
+  readonly kind: 'local' | 'remote'
+  readonly location: string
+  readonly localPath: string
+  readonly branch: string
+  readonly credentialRef: string | null
+  readonly autoPush: boolean
+  readonly formatVersion: number
+  readonly createdAt: string
+  readonly updatedAt: string
+  readonly recovery?: string | null
+  readonly sync: SyncState
+  readonly locationDisplay: string
+  readonly initialized: boolean
+  readonly currentBranch: string | null
+  readonly head: string | null
+  readonly dirty: boolean
+  readonly ready: boolean
+  readonly status: 'ready' | 'needs-auth' | 'sync-pending' | 'sync-failed' | 'diverged' | 'unavailable' | 'error'
+  readonly lastError: string | null
+  readonly commitsAhead: number
+}
+
+export interface CredentialView {
+  readonly credentialId: string
+  readonly name: string
+  readonly type: 'https' | 'ssh'
+  readonly username: string | null
+  readonly createdAt: string
+  readonly updatedAt: string
+  readonly secretSet: boolean
+}
+
+export interface GitIdentity { readonly name: string; readonly email: string }
+export interface HostSnapshot {
+  readonly repos: readonly RepoView[]
+  readonly credentials: readonly CredentialView[]
+  readonly identity: GitIdentity
+  readonly stateDir: string
+}
+export interface PickerSnapshot {
+  readonly sessionId: string
+  readonly repoId: string | null
+  readonly workspaceKey: string
+  readonly repos: readonly RepoView[]
+}
+export interface ConnectionTestResult { readonly ok: boolean; readonly message: string; readonly code?: string }
+export interface PageSummary {
+  readonly pageId: string; readonly path: string; readonly title: string; readonly kind: string | null;
+  readonly status: string; readonly revision: string; readonly aliases: readonly string[]; readonly sources: readonly string[]
+}
+export interface SearchItem {
+  readonly pageId: string; readonly title: string; readonly path: string; readonly revision: string;
+  readonly kind: string | null; readonly status: string; readonly aliases: readonly string[];
+  readonly snippet: string; readonly matches: readonly string[]; readonly score: number
+}
+export interface SearchResponse {
+  readonly repoId: string; readonly head: string; readonly query: string; readonly items: readonly SearchItem[];
+  readonly total: number; readonly index: { readonly status: 'fresh' | 'rebuilt' }
+}
+export interface PageLink { readonly pageId: string; readonly label: string; readonly exists: boolean; readonly title: string | null; readonly status: string | null }
+export interface Backlink { readonly pageId: string; readonly title: string; readonly path: string; readonly label: string }
+export interface SourceRef { readonly sourceId: string; readonly available: boolean; readonly rawPath: string | null }
+export interface PageRead {
+  readonly kind: 'page'; readonly pageId: string; readonly title: string; readonly path: string;
+  readonly pageKind?: string | null; readonly status: string; readonly aliases: readonly string[];
+  readonly revision: string; readonly currentRevision: string; readonly isCurrent: boolean;
+  readonly body: string; readonly offset: number; readonly totalChars: number; readonly truncated: boolean;
+  readonly nextOffset: number | null; readonly links: readonly PageLink[]; readonly backlinks: readonly Backlink[];
+  readonly invalidLinks: readonly string[]; readonly sources: readonly SourceRef[]
+}
+export interface SourceRead {
+  readonly kind: 'source'; readonly sourceId: string; readonly source: Record<string, unknown>;
+  readonly rawPath: string | null; readonly rawAvailable: boolean; readonly content?: string;
+  readonly offset: number; readonly totalChars: number; readonly truncated: boolean; readonly nextOffset: number | null
+}
+export type ReadResult = PageRead | SourceRead
+export interface HistoryVersion {
+  readonly changeSetId: string; readonly revision: string | null; readonly previousRevision: string | null;
+  readonly timestamp: number; readonly isoTime: string; readonly authorName: string; readonly authorEmail: string;
+  readonly actorSession: string | null; readonly subject: string; readonly diff: string; readonly isCurrent: boolean
+}
+export interface HistoryResult {
+  readonly repoId: string; readonly pageId: string; readonly path: string; readonly versions: readonly HistoryVersion[];
+  readonly total: number; readonly offset: number; readonly limit: number; readonly hasMore: boolean
+}
+export interface LintIssue { readonly code: string; readonly severity: 'error' | 'warning' | 'info'; readonly pageId?: string; readonly path?: string; readonly message: string }
+export interface LintAdvisory { readonly code: string; readonly pageId?: string; readonly path?: string; readonly message: string }
+export interface LintResult {
+  readonly repoId: string; readonly head: string; readonly ok: boolean; readonly issues: readonly LintIssue[];
+  readonly advisory: readonly LintAdvisory[]; readonly counts: Record<string, number>;
+  readonly index: { readonly exists: boolean; readonly fresh: boolean; readonly pages: number; readonly builtAt: string | null } | null;
+  readonly pageCount: number; readonly sourceCount: number
+}
+export interface BrowseResult { readonly repoId: string; readonly head: string; readonly pages: readonly PageSummary[] }
+
+export interface RepositoryInputDraft {
+  readonly name: string; readonly location: string; readonly branch?: string;
+  readonly credentialRef?: string | null; readonly autoPush?: boolean
+}
+export interface RepositoryPatchDraft {
+  readonly name?: string; readonly branch?: string; readonly credentialRef?: string | null; readonly autoPush?: boolean
+}
+export interface CredentialDraft { readonly name: string; readonly type: 'https' | 'ssh'; readonly username?: string | null }
+
+export class VicissitudePlumeRemoteError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message)
+    this.name = 'VicissitudePlumeRemoteError'
+  }
+}
+
+export const ENDPOINTS = {
+  state: 'vicissitudePlume/state', addRepo: 'vicissitudePlume/addRepo', updateRepo: 'vicissitudePlume/updateRepo',
+  deleteRepo: 'vicissitudePlume/deleteRepo', retrySync: 'vicissitudePlume/retrySync', repairRepo: 'vicissitudePlume/repairRepo',
+  testConnection: 'vicissitudePlume/testConnection', testRepo: 'vicissitudePlume/testRepo',
+  addCredential: 'vicissitudePlume/addCredential', updateCredential: 'vicissitudePlume/updateCredential',
+  setCredentialSecret: 'vicissitudePlume/setCredentialSecret', clearCredentialSecret: 'vicissitudePlume/clearCredentialSecret',
+  deleteCredential: 'vicissitudePlume/deleteCredential', setIdentity: 'vicissitudePlume/setIdentity',
+  getSessionRepo: 'vicissitudePlume/getSessionRepo', setSessionRepo: 'vicissitudePlume/setSessionRepo',
+  browse: 'vicissitudePlume/browse', browserSearch: 'vicissitudePlume/browserSearch',
+  browserRead: 'vicissitudePlume/browserRead', browserHistory: 'vicissitudePlume/browserHistory', browserLint: 'vicissitudePlume/browserLint',
+} as const
+
+function recordOf(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? value as Record<string, unknown> : {}
+}
+
+export function normalizeSnapshot(value: unknown): HostSnapshot {
+  const raw = recordOf(value)
+  return {
+    repos: Array.isArray(raw['repos']) ? raw['repos'] as RepoView[] : [],
+    credentials: Array.isArray(raw['credentials']) ? raw['credentials'] as CredentialView[] : [],
+    identity: (raw['identity'] as GitIdentity | undefined) ?? { name: '', email: '' },
+    stateDir: typeof raw['stateDir'] === 'string' ? raw['stateDir'] : '',
+  }
+}
+
+export function normalizePicker(value: unknown): PickerSnapshot {
+  const raw = recordOf(value)
+  return {
+    sessionId: typeof raw['sessionId'] === 'string' ? raw['sessionId'] : '',
+    repoId: typeof raw['repoId'] === 'string' ? raw['repoId'] : null,
+    workspaceKey: typeof raw['workspaceKey'] === 'string' ? raw['workspaceKey'] : '',
+    repos: Array.isArray(raw['repos']) ? raw['repos'] as RepoView[] : [],
+  }
+}
+
+export interface VicissitudePlumeApi {
+  state(signal: AbortSignal): Promise<HostSnapshot>
+  addRepo(input: RepositoryInputDraft, signal: AbortSignal): Promise<HostSnapshot>
+  updateRepo(repoId: string, patch: RepositoryPatchDraft, signal: AbortSignal): Promise<HostSnapshot>
+  deleteRepo(repoId: string, signal: AbortSignal): Promise<HostSnapshot>
+  retrySync(repoId: string, signal: AbortSignal): Promise<HostSnapshot>
+  repairRepo(repoId: string, signal: AbortSignal): Promise<HostSnapshot>
+  testConnection(location: string, credentialRef: string | null, signal: AbortSignal): Promise<ConnectionTestResult>
+  testRepo(repoId: string, signal: AbortSignal): Promise<ConnectionTestResult>
+  addCredential(input: CredentialDraft, signal: AbortSignal): Promise<HostSnapshot>
+  updateCredential(credentialId: string, input: CredentialDraft, signal: AbortSignal): Promise<HostSnapshot>
+  setCredentialSecret(credentialId: string, secret: string, signal: AbortSignal): Promise<HostSnapshot>
+  clearCredentialSecret(credentialId: string, signal: AbortSignal): Promise<HostSnapshot>
+  deleteCredential(credentialId: string, signal: AbortSignal): Promise<HostSnapshot>
+  setIdentity(input: GitIdentity, signal: AbortSignal): Promise<HostSnapshot>
+  getSessionRepo(sessionId: string, signal: AbortSignal): Promise<PickerSnapshot>
+  setSessionRepo(sessionId: string, repoId: string | null, signal: AbortSignal): Promise<PickerSnapshot>
+  browse(repoId: string, includeArchived: boolean, signal: AbortSignal): Promise<BrowseResult>
+  search(input: { repoId: string; query: string; kind?: string; includeArchived?: boolean; limit?: number }, signal: AbortSignal): Promise<SearchResponse>
+  read(input: { repoId: string; ref: string; revision?: string; offset?: number; limit?: number }, signal: AbortSignal): Promise<ReadResult>
+  history(input: { repoId: string; pageId: string; limit?: number; offset?: number }, signal: AbortSignal): Promise<HistoryResult>
+  lint(repoId: string, signal: AbortSignal): Promise<LintResult>
+}
+
+export function createVicissitudePlumeApi(rpc: Pick<ClientConnectionRpc, 'call'>): VicissitudePlumeApi {
+  async function invoke(endpoint: string, args: object, signal: AbortSignal): Promise<unknown> {
+    const result = await rpc.call('/api', endpoint, { args }, signal)
+    signal.throwIfAborted()
+    if (!result.ok) throw new VicissitudePlumeRemoteError(result.error.code, result.error.message)
+    return result.value
+  }
+  const snapshot = async (endpoint: string, args: object, signal: AbortSignal): Promise<HostSnapshot> =>
+    normalizeSnapshot(await invoke(endpoint, args, signal))
+  return {
+    state: async signal => snapshot(ENDPOINTS.state, {}, signal),
+    addRepo: async (input, signal) => snapshot(ENDPOINTS.addRepo, { input }, signal),
+    updateRepo: async (repoId, patch, signal) => snapshot(ENDPOINTS.updateRepo, { input: { repoId, patch } }, signal),
+    deleteRepo: async (repoId, signal) => snapshot(ENDPOINTS.deleteRepo, { repoId }, signal),
+    retrySync: async (repoId, signal) => snapshot(ENDPOINTS.retrySync, { repoId }, signal),
+    repairRepo: async (repoId, signal) => snapshot(ENDPOINTS.repairRepo, { repoId }, signal),
+    testConnection: async (location, credentialRef, signal) => await invoke(ENDPOINTS.testConnection, { input: { location, credentialRef } }, signal) as ConnectionTestResult,
+    testRepo: async (repoId, signal) => await invoke(ENDPOINTS.testRepo, { repoId }, signal) as ConnectionTestResult,
+    addCredential: async (input, signal) => snapshot(ENDPOINTS.addCredential, { input }, signal),
+    updateCredential: async (credentialId, input, signal) => snapshot(ENDPOINTS.updateCredential, { input: { credentialId, ...input } }, signal),
+    setCredentialSecret: async (credentialId, secret, signal) => snapshot(ENDPOINTS.setCredentialSecret, { input: { credentialId, secret } }, signal),
+    clearCredentialSecret: async (credentialId, signal) => snapshot(ENDPOINTS.clearCredentialSecret, { credentialId }, signal),
+    deleteCredential: async (credentialId, signal) => snapshot(ENDPOINTS.deleteCredential, { credentialId }, signal),
+    setIdentity: async (input, signal) => snapshot(ENDPOINTS.setIdentity, { input }, signal),
+    getSessionRepo: async (sessionId, signal) => normalizePicker(await invoke(ENDPOINTS.getSessionRepo, { sessionId }, signal)),
+    setSessionRepo: async (sessionId, repoId, signal) => normalizePicker(await invoke(ENDPOINTS.setSessionRepo, { input: { sessionId, repoId } }, signal)),
+    browse: async (repoId, includeArchived, signal) => {
+      const raw = recordOf(await invoke(ENDPOINTS.browse, { input: { repoId, includeArchived } }, signal))
+      return { repoId, head: typeof raw['head'] === 'string' ? raw['head'] : '', pages: Array.isArray(raw['pages']) ? raw['pages'] as PageSummary[] : [] }
+    },
+    search: async (input, signal) => await invoke(ENDPOINTS.browserSearch, { input }, signal) as SearchResponse,
+    read: async (input, signal) => await invoke(ENDPOINTS.browserRead, { input }, signal) as ReadResult,
+    history: async (input, signal) => await invoke(ENDPOINTS.browserHistory, { input }, signal) as HistoryResult,
+    lint: async (repoId, signal) => await invoke(ENDPOINTS.browserLint, { input: { repoId } }, signal) as LintResult,
+  }
+}
+
+export function messageOf(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause)
+}
+
+/** Label key for a repo status chip. */
+export const REPO_STATUS_KEYS = {
+  ready: 'statusReady', 'needs-auth': 'statusNeedsAuth', 'sync-pending': 'statusSyncPending',
+  'sync-failed': 'statusSyncFailed', diverged: 'statusDiverged', unavailable: 'statusUnavailable', error: 'statusError',
+} as const

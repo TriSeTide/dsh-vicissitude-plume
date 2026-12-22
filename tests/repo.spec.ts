@@ -1,0 +1,262 @@
+import { readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { onTestFinished } from 'vitest'
+import { describe, expect, it } from 'vitest'
+import { createHarness, commitAll, createBareRemote, git } from './helpers.ts'
+import { executeWikiCommit } from '../src/wiki/commit.ts'
+import { isDivergedPushFailure } from '../src/repo/manager.ts'
+import { redactLocation } from '../src/repo/git.ts'
+
+describe('repository initialization and credentials (AC-01, AC-02)', () => {
+  it('initializes an empty local directory with the minimal Wiki structure and first commit', async () => {
+    const h = await createHarness()
+    onTestFinished(h.cleanup)
+    const local = join(h.root, 'local-wiki')
+    const view = await h.manager.addRepository({ name: 'Personal', location: local })
+    expect(view.kind).toBe('local')
+    expect(view.initialized).toBe(true)
+    expect(view.ready).toBe(true)
+    expect(view.status).toBe('ready')
+    expect(view.branch).toBe('main')
+    expect(view.dirty).toBe(false)
+    const marker = JSON.parse(await readFile(join(local, 'llm-wiki.json'), 'utf8')) as Record<string, unknown>
+    expect(marker).toEqual({ format: 'llm-wiki', version: 1 })
+    expect(await readFile(join(local, '.gitignore'), 'utf8')).toContain('.cache/')
+    const index = await readFile(join(local, 'wiki', 'index.md'), 'utf8')
+    expect(index).toContain('pageId:')
+    expect(index).toContain('kind: "index"')
+    expect(await git(local, ['rev-list', '--count', 'HEAD'])).toBe('1')
+    expect(await git(local, ['ls-tree', '-r', '--name-only', 'HEAD'])).toContain('llm-wiki.json')
+    // A second registration attaches to the existing valid Wiki without a new commit.
+    const h2 = await createHarness()
+    onTestFinished(h2.cleanup)
+    const attached = await h2.manager.addRepository({ name: 'Attached', location: local })
+    expect(attached.ready).toBe(true)
+    expect(attached.branch).toBe('main')
+    expect(await git(local, ['rev-list', '--count', 'HEAD'])).toBe('1')
+  })
+
+  it('rejects a non-empty ordinary directory and a non-empty ordinary Git repository without changing them', async () => {
+    const h = await createHarness()
+    onTestFinished(h.cleanup)
+    const plain = join(h.root, 'plain')
+    await (await import('node:fs/promises')).mkdir(plain, { recursive: true })
+    await writeFile(join(plain, 'README.md'), 'not a wiki\n')
+    await expect(h.manager.addRepository({ name: 'Plain', location: plain })).rejects.toMatchObject({ code: 'WIKI_REPO_NOT_COMPATIBLE' })
+    expect(await readdir(plain)).toEqual(['README.md'])
+    const ordinary = join(h.root, 'ordinary')
+    await (await import('node:fs/promises')).mkdir(ordinary, { recursive: true })
+    await git(ordinary, ['init', '-b', 'main'])
+    await writeFile(join(ordinary, 'README.md'), 'ordinary git repo\n')
+    const before = await commitAll(ordinary, 'initial ordinary commit')
+    await expect(h.manager.addRepository({ name: 'Ordinary', location: ordinary })).rejects.toMatchObject({ code: 'WIKI_REPO_NOT_COMPATIBLE' })
+    expect(await git(ordinary, ['rev-parse', 'HEAD'])).toBe(before)
+    expect(await git(ordinary, ['status', '--porcelain'])).toBe('')
+    await expect(stat(join(ordinary, 'llm-wiki.json'))).rejects.toThrow()
+    expect((await h.store.read()).repositories).toHaveLength(0)
+  })
+
+  it('initializes an empty remote, pushes the initial commit, and later attaches to the valid remote', async () => {
+    const h = await createHarness()
+    onTestFinished(h.cleanup)
+    const bare = await createBareRemote(h.root)
+    const url = pathToFileURL(bare).href
+    const view = await h.manager.addRepository({ name: 'Remote', location: url, autoPush: true })
+    expect(view.kind).toBe('remote')
+    expect(view.ready).toBe(true)
+    expect(view.status).toBe('ready')
+    expect(view.commitsAhead).toBe(0)
+    expect(await git(bare, ['rev-parse', '--verify', 'refs/heads/main'])).toMatch(/^[0-9a-f]{40}$/)
+    expect(await git(bare, ['show', 'main:llm-wiki.json'])).toContain('"format": "llm-wiki"')
+    const h2 = await createHarness()
+    onTestFinished(h2.cleanup)
+    const attached = await h2.manager.addRepository({ name: 'Existing remote', location: url })
+    expect(attached.ready).toBe(true)
+    expect(attached.status).toBe('ready')
+    expect(await git(attached.localPath, ['rev-list', '--count', 'HEAD'])).toBe('1')
+  })
+
+  it('rejects a non-empty remote that is not an LLM Wiki and leaves the remote unchanged', async () => {
+    const h = await createHarness()
+    onTestFinished(h.cleanup)
+    const bare = await createBareRemote(h.root, 'ordinary-remote.git')
+    const work = join(h.root, 'ordinary-work')
+    await git(h.root, ['clone', bare, work])
+    await writeFile(join(work, 'README.md'), 'hello\n')
+    const pushed = await commitAll(work, 'initial')
+    await git(work, ['push', 'origin', 'HEAD:refs/heads/main'])
+    await expect(h.manager.addRepository({ name: 'Bad remote', location: pathToFileURL(bare).href }))
+      .rejects.toMatchObject({ code: 'WIKI_REPO_NOT_COMPATIBLE' })
+    expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(pushed)
+    expect(await git(bare, ['rev-list', '--count', 'refs/heads/main'])).toBe('1')
+    expect((await h.store.read()).repositories).toHaveLength(0)
+  })
+
+  it('supports shared and independent credential references without writing secrets to disk', async () => {
+    const h = await createHarness()
+    onTestFinished(h.cleanup)
+    const shared = await h.credentials.create({ name: 'Shared HTTPS', type: 'https', username: 'alice' })
+    await h.credentials.setSecret(shared.credentialId, 'super-secret-token')
+    const independent = await h.credentials.create({ name: 'Independent SSH', type: 'ssh' })
+    const v1 = await h.manager.addRepository({ name: 'One', location: join(h.root, 'one'), credentialRef: shared.credentialId })
+    const v2 = await h.manager.addRepository({ name: 'Two', location: join(h.root, 'two'), credentialRef: independent.credentialId })
+    const views = await h.credentials.listViews()
+    expect(views.find(view => view.credentialId === shared.credentialId)?.secretSet).toBe(true)
+    expect(views.find(view => view.credentialId === shared.credentialId)?.username).toBe('alice')
+    expect(views.find(view => view.credentialId === independent.credentialId)?.secretSet).toBe(false)
+    const stateFiles = (await readdir(h.stateDir)).filter(file => file.endsWith('.json'))
+    expect(stateFiles).toContain('repositories.json')
+    expect(stateFiles).toContain('credentials.json')
+    for (const file of stateFiles) {
+      const text = await readFile(join(h.stateDir, file), 'utf8')
+      expect(text).not.toContain('super-secret-token')
+    }
+    await expect(h.credentials.delete(shared.credentialId)).rejects.toMatchObject({ code: 'WIKI_CREDENTIAL_IN_USE' })
+    await expect(h.manager.addRepository({ name: 'Bad ref', location: join(h.root, 'three'), credentialRef: 'cred_missing' }))
+      .rejects.toMatchObject({ code: 'WIKI_CREDENTIAL_NOT_FOUND' })
+    expect(v1.repoId).not.toBe(v2.repoId)
+  })
+})
+
+describe('branch detection, tracked .gitignore and divergence classification (review low)', () => {
+  it('auto-detects a remote default branch other than main (master) when no branch is given', async () => {
+    const h = await createHarness()
+    onTestFinished(h.cleanup)
+    const bare = join(h.root, 'master-remote.git')
+    await git(h.root, ['init', '--bare', '-b', 'master', bare])
+    const work = join(h.root, 'master-work')
+    await git(h.root, ['clone', bare, work])
+    await writeFile(join(work, 'llm-wiki.json'), JSON.stringify({ format: 'llm-wiki', version: 1 }))
+    await writeFile(join(work, '.gitignore'), '.cache/\n')
+    await (await import('node:fs/promises')).mkdir(join(work, 'wiki'), { recursive: true })
+    await writeFile(join(work, 'wiki', 'index.md'), ['---', 'pageId: "pg_master1"', 'title: "Index"', 'kind: "index"', 'aliases: []', 'status: "active"', 'sources: []', '---', 'Index body.', ''].join('\n'))
+    const pushed = await commitAll(work, 'initial master wiki')
+    await git(work, ['push', 'origin', 'HEAD:refs/heads/master'])
+    const attached = await h.manager.addRepository({ name: 'Master remote', location: pathToFileURL(bare).href })
+    expect(attached.branch).toBe('master')
+    expect(attached.ready).toBe(true)
+    expect(attached.currentBranch).toBe('master')
+    expect(await git(bare, ['rev-parse', 'refs/heads/master'])).toBe(pushed)
+  })
+
+  it('adds .cache/ to tracked .gitignore when attaching an existing valid Wiki that lacks the rule', async () => {
+    const h0 = await createHarness()
+    onTestFinished(h0.cleanup)
+    const local = join(h0.root, 'existing-wiki')
+    await h0.manager.addRepository({ name: 'Existing', location: local })
+    await (await import('node:fs/promises')).rm(join(local, '.gitignore'))
+    await commitAll(local, 'remove gitignore to emulate an older wiki')
+    const h = await createHarness()
+    onTestFinished(h.cleanup)
+    const attached = await h.manager.addRepository({ name: 'Attached old wiki', location: local })
+    expect(attached.ready).toBe(true)
+    expect(await readFile(join(local, '.gitignore'), 'utf8')).toContain('.cache/')
+    expect(await git(local, ['show', 'HEAD:.gitignore'])).toContain('.cache/')
+    expect(await git(local, ['status', '--porcelain'])).toBe('')
+  })
+
+  it('classifies only genuine non-fast-forward rejections as divergence', () => {
+    expect(isDivergedPushFailure('! [rejected] main -> main (non-fast-forward)')).toBe(true)
+    expect(isDivergedPushFailure('! [rejected] main -> main (fetch first)')).toBe(true)
+    expect(isDivergedPushFailure('Updates were rejected because the remote contains work that you do not have')).toBe(true)
+    expect(isDivergedPushFailure('hint: Updates were rejected because the tip of your current branch is behind')).toBe(true)
+    expect(isDivergedPushFailure('! [rejected] main -> main (pre-receive hook declined)')).toBe(false)
+    expect(isDivergedPushFailure('! [remote rejected] main -> main (hook declined)')).toBe(false)
+    expect(isDivergedPushFailure('error: failed to push some refs to origin')).toBe(false)
+    expect(isDivergedPushFailure('fatal: Authentication failed for https://example.test/x.git')).toBe(false)
+  })
+})
+  it('masks URL userinfo in redaction helpers and repository views', async () => {
+    const h = await createHarness()
+    onTestFinished(h.cleanup)
+    expect(redactLocation('https://alice:secret@example.test/wiki.git')).toBe('https://***@example.test/wiki.git')
+    expect(redactLocation('https://alice@example.test/wiki.git')).toContain('***@')
+    expect(redactLocation('git@example.test:owner/wiki.git')).toBe('***@example.test:owner/wiki.git')
+    const now = new Date().toISOString()
+    await h.store.mutate((draft) => {
+      draft.repositories.push({
+        repoId: 'repo_redact', name: 'Redacted', kind: 'remote',
+        location: 'https://alice@example.test/wiki.git', localPath: join(h.root, 'missing-clone'),
+        branch: 'main', credentialRef: null, autoPush: false, formatVersion: 1,
+        createdAt: now, updatedAt: now, recovery: null, pendingReconcile: null,
+        sync: { state: 'idle', lastError: null, lastErrorCode: null, lastAttemptAt: null, commitsAhead: 0 },
+      })
+    })
+    const views = await h.manager.listViews()
+    expect(views[0]?.location).not.toContain('alice')
+    expect(views[0]?.locationDisplay).not.toContain('alice')
+    expect(views[0]?.locationDisplay).toContain('***@')
+  })
+describe('auto push, pending sync and diverged remote (AC-08)', () => {
+  async function seed() {
+    const h = await createHarness()
+    onTestFinished(h.cleanup)
+    const bare = await createBareRemote(h.root)
+    const url = pathToFileURL(bare).href
+    const view = await h.manager.addRepository({ name: 'Synced', location: url, autoPush: true })
+    const ctx = { manager: h.manager, search: h.search, repoId: view.repoId, sessionId: 'session-sync' }
+    return { h, bare, url, view, ctx }
+  }
+
+  it('pushes after a commit, keeps a local commit when push fails, and retries', async () => {
+    const { h, bare, url, view, ctx } = await seed()
+    const first = await executeWikiCommit(ctx, {
+      idempotencyKey: 'first-create',
+      operations: [{ op: 'create', tempKey: 'a', title: 'First', path: 'wiki/first.md', body: 'First body.\n' }],
+    })
+    expect(first.replayed).toBe(false)
+    expect(first.sync.state).toBe('synced')
+    expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(first.changeSetId)
+    const local = await h.manager.requireRecord(view.repoId)
+    const broken = pathToFileURL(join(h.root, 'missing.git')).href
+    await git(local.localPath, ['remote', 'set-url', 'origin', broken])
+    const second = await executeWikiCommit(ctx, {
+      idempotencyKey: 'second-create',
+      operations: [{ op: 'create', tempKey: 'b', title: 'Second', path: 'wiki/second.md', body: 'Second body.\n' }],
+    })
+    expect(second.changeSetId).not.toBe(first.changeSetId)
+    expect(await git(local.localPath, ['rev-parse', 'HEAD'])).toBe(second.changeSetId)
+    expect(second.sync.state).toBe('pending')
+    expect(second.sync.lastError).not.toBeNull()
+    expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(first.changeSetId)
+    const pendingView = await h.manager.view(await h.manager.requireRecord(view.repoId))
+    expect(pendingView.status).toBe('sync-pending')
+    expect(pendingView.commitsAhead).toBeGreaterThan(0)
+    await git(local.localPath, ['remote', 'set-url', 'origin', url])
+    const retried = await h.manager.retrySync(view.repoId)
+    expect(retried.status).toBe('ready')
+    expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(second.changeSetId)
+  })
+
+  it('stops on a diverged remote without force pushing, pulling or rebasing', async () => {
+    const { h, bare, view, ctx } = await seed()
+    const first = await executeWikiCommit(ctx, {
+      idempotencyKey: 'div-init',
+      operations: [{ op: 'create', tempKey: 'a', title: 'First', path: 'wiki/first.md', body: 'First body.\n' }],
+    })
+    const clone = join(h.root, 'other-clone')
+    await git(h.root, ['clone', bare, clone])
+    await writeFile(join(clone, 'other.txt'), 'foreign work\n')
+    const foreign = await commitAll(clone, 'foreign commit')
+    await git(clone, ['push', 'origin', 'HEAD:refs/heads/main'])
+    const local = await h.manager.requireRecord(view.repoId)
+    const beforeLocal = await git(local.localPath, ['rev-parse', 'HEAD'])
+    const result = await executeWikiCommit(ctx, {
+      idempotencyKey: 'div-local',
+      operations: [{ op: 'create', tempKey: 'b', title: 'Local', path: 'wiki/local.md', body: 'Local body.\n' }],
+    })
+    expect(result.changeSetId).not.toBe(beforeLocal)
+    expect(result.sync.state).toBe('diverged')
+    expect(result.sync.lastErrorCode).toBe('WIKI_REMOTE_DIVERGED')
+    expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(foreign)
+    expect(await git(local.localPath, ['rev-parse', 'HEAD'])).toBe(result.changeSetId)
+    expect(await git(local.localPath, ['status', '--porcelain'])).toBe('')
+    const view2 = await h.manager.view(await h.manager.requireRecord(view.repoId))
+    expect(view2.status).toBe('diverged')
+    const retried = await h.manager.retrySync(view.repoId)
+    expect(retried.status).toBe('diverged')
+    expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(foreign)
+    expect(first.replayed).toBe(false)
+  })
+})

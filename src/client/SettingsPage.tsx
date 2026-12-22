@@ -1,0 +1,355 @@
+/**
+ * Vicissitude-Plume settings section: Wiki repositories, reusable Git
+ * credentials (never showing secrets), and the Git commit identity.
+ * @module @trisetide/vicissitude-plume/client/SettingsPage
+ */
+
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { CredentialDraft, CredentialView, HostSnapshot, RepoView, VicissitudePlumeApi } from './api.ts'
+import { messageOf, REPO_STATUS_KEYS } from './api.ts'
+import { notifyChanged, subscribeChanged } from './events.ts'
+import type { VicissitudePlumeLocaleKey } from './locales.ts'
+
+export interface SettingsPageInjected { readonly api: VicissitudePlumeApi }
+export type SettingsPageProps = PropsRuntime<'settings.section'> & PropsLocale<'vicissitudePlume'> & InjectFace<SettingsPageInjected>
+
+const styles: Record<string, CSSProperties> = {
+  shell: { display: 'flex', flexDirection: 'column', gap: '16px', width: '100%', minHeight: 0, padding: '4px 0 48px', color: 'var(--dsw-alias-label-primary)' },
+  header: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px' },
+  title: { margin: 0, fontSize: '20px', lineHeight: '28px' },
+  muted: { margin: '2px 0 0', fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)' },
+  row: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' },
+  panel: { display: 'flex', flexDirection: 'column', gap: '10px' },
+  sectionTitle: { margin: 0, fontSize: '14px', lineHeight: '20px' },
+  card: { display: 'flex', flexDirection: 'column', gap: '8px', padding: '12px', border: '0.5px solid var(--dsw-alias-border-l3)', borderRadius: 'var(--dsw-radius-md)', background: 'var(--dsw-alias-bg-module-platform)' },
+  error: { border: '0.5px solid var(--dsw-alias-state-error-primary)', borderRadius: 'var(--dsw-radius-sm)', padding: '8px 10px', fontSize: '12px', color: 'var(--dsw-alias-state-error-primary)' },
+  notice: { border: '0.5px solid var(--dsw-alias-border-l3)', borderRadius: 'var(--dsw-radius-sm)', padding: '8px 10px', fontSize: '12px', color: 'var(--dsw-alias-state-success-primary)' },
+  field: { display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-secondary)', flex: '1 1 200px', minWidth: 0 },
+  input: { boxSizing: 'border-box', width: '100%', padding: '6px 8px', fontSize: '13px', color: 'var(--dsw-alias-label-primary)', background: 'var(--dsw-alias-bg-base)', border: '0.5px solid var(--dsw-alias-border-l3)', borderRadius: 'var(--dsw-radius-sm)' },
+  button: { padding: '5px 10px', fontSize: '12px', cursor: 'pointer', color: 'var(--dsw-alias-label-primary)', background: 'var(--dsw-alias-bg-module-platform)', border: '0.5px solid var(--dsw-alias-border-l3)', borderRadius: 'var(--dsw-radius-sm)' },
+  chip: { display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '1px 8px', fontSize: '11px', lineHeight: '18px', borderRadius: '999px', background: 'var(--dsw-alias-bg-layer-3)' },
+  code: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: '11px', overflowWrap: 'anywhere', color: 'var(--dsw-alias-label-secondary)' },
+  empty: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' },
+}
+
+interface RepoFormState {
+  name: string; location: string; branch: string; credentialRef: string; autoPush: boolean;
+}
+const emptyRepoForm: RepoFormState = { name: '', location: '', branch: '', credentialRef: '', autoPush: true }
+interface CredentialFormState { name: string; type: 'https' | 'ssh'; username: string }
+const emptyCredentialForm: CredentialFormState = { name: '', type: 'https', username: '' }
+
+function inputStyle(): CSSProperties { return styles.input! }
+function buttonStyle(): CSSProperties { return styles.button! }
+
+function field(label: string, control: ReactNode): ReactNode {
+  return <label style={styles.field}><span>{label}</span>{control}</label>
+}
+
+function RepoRow(props: {
+  repo: RepoView; t: SettingsPageProps['t']; busy: string | undefined;
+  credentialName: (id: string | null) => string;
+  onEdit: () => void; onDelete: () => void; onRetry: () => void; onRepair: () => void; onTest: () => void; testResult?: { ok: boolean; message: string } | undefined;
+}): ReactNode {
+  const { repo, t, busy } = props
+  return (
+    <div style={styles.card}>
+      <div style={styles.row}>
+        <strong>{repo.name}</strong>
+        <span style={styles.chip}>{t(REPO_STATUS_KEYS[repo.status])}</span>
+        <span style={styles.chip}>{repo.kind === 'remote' ? t('kindRemote') : t('kindLocal')}</span>
+        <span style={styles.chip}>{t('autoPush')}: {repo.autoPush ? '✓' : '—'}</span>
+      </div>
+      <div style={styles.code}>{repo.locationDisplay}</div>
+      <div style={styles.row}>
+        <span style={styles.chip}>{t('branch')}: {repo.branch}</span>
+        {repo.currentBranch !== null ? <span style={styles.chip}>{t('currentBranch')}: {repo.currentBranch}</span> : null}
+        <span style={styles.chip}>{t('initialized')}: {repo.initialized ? '✓' : '✗'}</span>
+        <span style={styles.chip}>{t('commitsAhead')}: {repo.commitsAhead}</span>
+        <span style={styles.chip}>{repo.dirty ? t('worktreeDirty') : t('worktreeClean')}</span>
+        <span style={styles.chip}>{t('credential')}: {props.credentialName(repo.credentialRef)}</span>
+      </div>
+      {repo.lastError !== null ? <div style={styles.error}>{t('lastError')}: {repo.lastError}</div> : null}
+      {repo.recovery !== null && repo.recovery !== undefined ? <div style={styles.error}>{t('recovery')}: {repo.recovery}</div> : null}
+      <div style={styles.row}>
+        <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={props.onEdit}>{t('editRepo')}</button>
+        <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={props.onTest}>{t('testConnection')}</button>
+        {repo.recovery !== null && repo.recovery !== undefined ? <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={props.onRepair}>{busy === 'repair' ? t('working') : t('repair')}</button> : null}
+        {repo.commitsAhead > 0 || repo.status === 'sync-pending' || repo.status === 'needs-auth' || repo.status === 'diverged'
+          ? <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={props.onRetry}>{busy === 'retry' ? t('syncing') : t('retrySync')}</button>
+          : null}
+        <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={props.onDelete}>{t('delete')}</button>
+      </div>
+      {props.testResult === undefined ? null : (
+        <div style={props.testResult.ok ? styles.notice : styles.error}>
+          {props.testResult.ok ? t('testOk') : t('testFail')}: {props.testResult.message}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Settings section for repositories, credentials and Git identity. */
+export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
+  const [snapshot, setSnapshot] = useState<HostSnapshot>()
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState<string>()
+  const [error, setError] = useState<string>()
+  const [notice, setNotice] = useState<string>()
+  const [showRepoForm, setShowRepoForm] = useState(false)
+  const [editingRepoId, setEditingRepoId] = useState<string | null>(null)
+  const [repoForm, setRepoForm] = useState<RepoFormState>(emptyRepoForm)
+  const [repoTest, setRepoTest] = useState<{ ok: boolean; message: string }>()
+  const [repoTests, setRepoTests] = useState<Record<string, { ok: boolean; message: string }>>({})
+  const [credentialForm, setCredentialForm] = useState<CredentialFormState>(emptyCredentialForm)
+  const [editingCredentialId, setEditingCredentialId] = useState<string | null>(null)
+  const [showCredentialForm, setShowCredentialForm] = useState(false)
+  const [secretEditorId, setSecretEditorId] = useState<string | null>(null)
+  const [secretValue, setSecretValue] = useState('')
+  const [identityName, setIdentityName] = useState('')
+  const [identityEmail, setIdentityEmail] = useState('')
+  const mounted = useRef(true)
+
+  const apply = useCallback((next: HostSnapshot): void => {
+    setSnapshot(next)
+    setIdentityName(next.identity.name)
+    setIdentityEmail(next.identity.email)
+  }, [])
+
+  const load = useCallback(async (signal?: AbortSignal): Promise<void> => {
+    try {
+      const next = await api.state(signal ?? new AbortController().signal)
+      if (!mounted.current || signal?.aborted) return
+      apply(next)
+      setError(undefined)
+    } catch (cause: unknown) {
+      if (!mounted.current || signal?.aborted) return
+      setError(messageOf(cause))
+    } finally {
+      if (mounted.current) setLoading(false)
+    }
+  }, [api, apply])
+
+  useEffect(() => {
+    mounted.current = true
+    const controller = new AbortController()
+    void load(controller.signal)
+    const unsubscribe = subscribeChanged(() => { void load() })
+    const onFocus = (): void => { void load() }
+    window.addEventListener('focus', onFocus)
+    return () => {
+      mounted.current = false
+      controller.abort()
+      unsubscribe()
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [load])
+
+  const run = async (label: string, task: () => Promise<HostSnapshot>, done: VicissitudePlumeLocaleKey): Promise<boolean> => {
+    if (busy !== undefined) return false
+    setBusy(label)
+    setError(undefined)
+    setNotice(undefined)
+    try {
+      const next = await task()
+      apply(next)
+      setNotice(t(done))
+      notifyChanged()
+      return true
+    } catch (cause: unknown) {
+      setError(messageOf(cause))
+      return false
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  const resetRepoForm = (): void => {
+    setShowRepoForm(false)
+    setEditingRepoId(null)
+    setRepoForm(emptyRepoForm)
+    setRepoTest(undefined)
+  }
+  const openAddRepo = (): void => {
+    setRepoForm(emptyRepoForm)
+    setEditingRepoId(null)
+    setRepoTest(undefined)
+    setShowRepoForm(true)
+  }
+  const openEditRepo = (repo: RepoView): void => {
+    setRepoForm({ name: repo.name, location: repo.locationDisplay, branch: repo.branch, credentialRef: repo.credentialRef ?? '', autoPush: repo.autoPush })
+    setEditingRepoId(repo.repoId)
+    setRepoTest(undefined)
+    setShowRepoForm(true)
+  }
+  const submitRepo = async (): Promise<void> => {
+    if (busy !== undefined) return
+    const common = {
+      name: repoForm.name.trim(),
+      ...(repoForm.branch.trim() === '' ? {} : { branch: repoForm.branch.trim() }),
+      credentialRef: repoForm.credentialRef === '' ? null : repoForm.credentialRef,
+      autoPush: repoForm.autoPush,
+    }
+    const ok = editingRepoId === null
+      ? await run('repo', () => api.addRepo({ ...common, location: repoForm.location.trim() }, new AbortController().signal), 'addRepoDone')
+      : await run('repo', () => api.updateRepo(editingRepoId, { name: common.name, ...(common.branch === undefined ? {} : { branch: common.branch }), credentialRef: common.credentialRef, autoPush: common.autoPush }, new AbortController().signal), 'repoUpdated')
+    if (ok) resetRepoForm()
+  }
+
+  const resetCredentialForm = (): void => {
+    setShowCredentialForm(false)
+    setEditingCredentialId(null)
+    setCredentialForm(emptyCredentialForm)
+  }
+  const submitCredential = async (): Promise<void> => {
+    if (busy !== undefined) return
+    const draft: CredentialDraft = { name: credentialForm.name.trim(), type: credentialForm.type, username: credentialForm.username.trim() === '' ? null : credentialForm.username.trim() }
+    const ok = editingCredentialId === null
+      ? await run('credential', () => api.addCredential(draft, new AbortController().signal), 'credentialAdded')
+      : await run('credential', () => api.updateCredential(editingCredentialId, draft, new AbortController().signal), 'credentialUpdated')
+    if (ok) resetCredentialForm()
+  }
+
+  const credentialName = (id: string | null): string => {
+    if (id === null) return t('noCredential')
+    return snapshot?.credentials.find(entry => entry.credentialId === id)?.name ?? t('pickerUnavailable')
+  }
+
+  if (loading && snapshot === undefined) return <div style={styles.muted}>{t('loading')}</div>
+
+  return (
+    <div style={styles.shell}>
+      <div style={styles.header}>
+        <div><h2 style={styles.title}>{t('title')}</h2><p style={styles.muted}>{t('subtitle')}</p></div>
+        <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={() => { void load() }}>{t('refresh')}</button>
+      </div>
+      {error === undefined ? null : <div style={styles.error}>{t('actionFailed')}: {error}</div>}
+      {notice === undefined ? null : <div style={styles.notice}>{notice}</div>}
+      <section style={styles.panel}>
+        <div style={styles.row}>
+          <h3 style={styles.sectionTitle}>{t('reposTitle')}</h3>
+          <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={openAddRepo}>{t('addRepo')}</button>
+        </div>
+        {(snapshot?.repos.length ?? 0) === 0 ? <p style={styles.empty}>{t('reposEmpty')}</p> : null}
+        {snapshot?.repos.map(repo => (
+          <RepoRow
+            key={repo.repoId} repo={repo} t={t} busy={busy}
+            credentialName={credentialName}
+            testResult={repoTests[repo.repoId]}
+            onEdit={() => openEditRepo(repo)}
+            onDelete={() => { if (window.confirm(t('deleteRepoConfirm'))) void run('delete', () => api.deleteRepo(repo.repoId, new AbortController().signal), 'repoDeleted') }}
+            onRetry={() => { void run('retry', () => api.retrySync(repo.repoId, new AbortController().signal), 'actionDone') }}
+            onRepair={() => { void run('repair', () => api.repairRepo(repo.repoId, new AbortController().signal), 'actionDone') }}
+            onTest={async () => {
+              setBusy('test-repo')
+              try {
+                const result = await api.testRepo(repo.repoId, new AbortController().signal)
+                setRepoTests(previous => ({ ...previous, [repo.repoId]: result }))
+              } catch (cause: unknown) {
+                setRepoTests(previous => ({ ...previous, [repo.repoId]: { ok: false, message: messageOf(cause) } }))
+              } finally { setBusy(undefined) }
+            }}
+          />
+        ))}
+        {showRepoForm ? (
+          <div style={styles.card}>
+            <h4 style={styles.sectionTitle}>{editingRepoId === null ? t('addRepoTitle') : t('editRepoTitle')}</h4>
+            <div style={styles.row}>
+              {field(t('name'), <input style={inputStyle()} value={repoForm.name} onChange={event => setRepoForm({ ...repoForm, name: event.target.value })} />)}
+              {editingRepoId === null
+                ? field(t('location'), <input style={inputStyle()} placeholder={t('locationHint')} value={repoForm.location} onChange={event => setRepoForm({ ...repoForm, location: event.target.value })} />)
+                : <div style={{ ...styles.field }}><span>{t('location')}</span><span style={styles.code}>{repoForm.location}</span></div>}
+              {field(t('branch'), <input style={inputStyle()} placeholder={t('branchHint')} value={repoForm.branch} onChange={event => setRepoForm({ ...repoForm, branch: event.target.value })} />)}
+              {field(t('credential'), (
+                <select style={inputStyle()} value={repoForm.credentialRef} onChange={event => setRepoForm({ ...repoForm, credentialRef: event.target.value })}>
+                  <option value="">{t('noCredential')}</option>
+                  {snapshot?.credentials.map(cred => <option key={cred.credentialId} value={cred.credentialId}>{cred.name} ({cred.type})</option>)}
+                </select>
+              ))}
+            </div>
+            <label style={{ ...styles.row, fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' }}>
+              <input type="checkbox" checked={repoForm.autoPush} onChange={event => setRepoForm({ ...repoForm, autoPush: event.target.checked })} />{t('autoPush')}
+            </label>
+            <div style={styles.row}>
+              <button type="button" style={buttonStyle()} disabled={busy !== undefined || repoForm.name.trim() === ''} onClick={() => { void submitRepo() }}>{t('save')}</button>
+              <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={resetRepoForm}>{t('cancel')}</button>
+              {editingRepoId === null ? (
+                <button type="button" style={buttonStyle()} disabled={busy !== undefined || repoForm.location.trim() === ''} onClick={async () => {
+                  setBusy('test')
+                  try {
+                    setRepoTest(await api.testConnection(repoForm.location.trim(), repoForm.credentialRef === '' ? null : repoForm.credentialRef, new AbortController().signal))
+                  } catch (cause: unknown) { setRepoTest({ ok: false, message: messageOf(cause) }) } finally { setBusy(undefined) }
+                }}>{busy === 'test' ? t('testing') : t('testConnection')}</button>
+              ) : null}
+            </div>
+            {repoTest === undefined ? null : <div style={repoTest.ok ? styles.notice : styles.error}>{repoTest.ok ? t('testOk') : t('testFail')}: {repoTest.message}</div>}
+          </div>
+        ) : null}
+      </section>
+      <section style={styles.panel}>
+        <div style={styles.row}>
+          <h3 style={styles.sectionTitle}>{t('credentialsTitle')}</h3>
+          <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={() => { setCredentialForm(emptyCredentialForm); setEditingCredentialId(null); setShowCredentialForm(true) }}>{t('addCredential')}</button>
+        </div>
+        <p style={styles.muted}>{t('secretHelp')}</p>
+        {(snapshot?.credentials.length ?? 0) === 0 ? <p style={styles.empty}>{t('credentialsEmpty')}</p> : null}
+        {snapshot?.credentials.map((cred: CredentialView) => (
+          <div key={cred.credentialId} style={styles.card}>
+            <div style={styles.row}>
+              <strong>{cred.name}</strong><span style={styles.chip}>{cred.type === 'ssh' ? 'SSH' : 'HTTPS'}</span>
+              {cred.username !== null ? <span style={styles.chip}>{cred.username}</span> : null}
+              <span style={styles.chip}>{cred.secretSet ? t('secretSet') : t('secretUnset')}</span>
+            </div>
+            <div style={styles.row}>
+              <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={() => { setCredentialForm({ name: cred.name, type: cred.type, username: cred.username ?? '' }); setEditingCredentialId(cred.credentialId); setShowCredentialForm(true) }}>{t('editRepo')}</button>
+              {cred.type === 'https' ? (
+                <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={() => { setSecretEditorId(cred.credentialId); setSecretValue('') }}>{t('setSecret')}</button>
+              ) : null}
+              {cred.secretSet ? <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={() => { void run('secret', () => api.clearCredentialSecret(cred.credentialId, new AbortController().signal), 'credentialUpdated') }}>{t('clearSecret')}</button> : null}
+              <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={() => { if (window.confirm(t('deleteCredentialConfirm'))) void run('delete-cred', () => api.deleteCredential(cred.credentialId, new AbortController().signal), 'credentialDeleted') }}>{t('delete')}</button>
+            </div>
+            {secretEditorId === cred.credentialId ? (
+              <div style={styles.row}>
+                <input style={{ ...inputStyle(), flex: '1 1 240px' }} type="password" autoComplete="off" placeholder={t('secretPlaceholder')} value={secretValue} onChange={event => setSecretValue(event.target.value)} />
+                <button type="button" style={buttonStyle()} disabled={busy !== undefined || secretValue === ''} onClick={() => { void run('secret', () => api.setCredentialSecret(cred.credentialId, secretValue, new AbortController().signal), 'credentialUpdated').then((ok) => { if (ok) { setSecretValue(''); setSecretEditorId(null) } }) }}>{t('save')}</button>
+                <button type="button" style={buttonStyle()} onClick={() => { setSecretEditorId(null); setSecretValue('') }}>{t('cancel')}</button>
+              </div>
+            ) : null}
+          </div>
+        ))}
+        {showCredentialForm ? (
+          <div style={styles.card}>
+            <h4 style={styles.sectionTitle}>{editingCredentialId === null ? t('addCredential') : t('editCredential')}</h4>
+            <div style={styles.row}>
+              {field(t('credentialName'), <input style={inputStyle()} value={credentialForm.name} onChange={event => setCredentialForm({ ...credentialForm, name: event.target.value })} />)}
+              {field(t('credentialType'), (
+                <select style={inputStyle()} value={credentialForm.type} onChange={event => setCredentialForm({ ...credentialForm, type: event.target.value === 'ssh' ? 'ssh' : 'https' })}>
+                  <option value="https">{t('credentialHttps')}</option>
+                  <option value="ssh">{t('credentialSsh')}</option>
+                </select>
+              ))}
+              {field(t('credentialUsername'), <input style={inputStyle()} value={credentialForm.username} onChange={event => setCredentialForm({ ...credentialForm, username: event.target.value })} />)}
+            </div>
+            <div style={styles.row}>
+              <button type="button" style={buttonStyle()} disabled={busy !== undefined || credentialForm.name.trim() === ''} onClick={() => { void submitCredential() }}>{t('save')}</button>
+              <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={resetCredentialForm}>{t('cancel')}</button>
+            </div>
+          </div>
+        ) : null}
+      </section>
+      <section style={styles.panel}>
+        <h3 style={styles.sectionTitle}>{t('identityTitle')}</h3>
+        <div style={styles.card}>
+          <div style={styles.row}>
+            {field(t('identityName'), <input style={inputStyle()} value={identityName} onChange={event => setIdentityName(event.target.value)} />)}
+            {field(t('identityEmail'), <input style={inputStyle()} value={identityEmail} onChange={event => setIdentityEmail(event.target.value)} />)}
+          </div>
+          <div style={styles.row}>
+            <button type="button" style={buttonStyle()} disabled={busy !== undefined || identityName.trim() === '' || identityEmail.trim() === ''} onClick={() => { void run('identity', () => api.setIdentity({ name: identityName, email: identityEmail }, new AbortController().signal), 'identityUpdated') }}>{t('saveIdentity')}</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  )
+}

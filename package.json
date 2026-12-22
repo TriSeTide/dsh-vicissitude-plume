@@ -1,7 +1,7 @@
 {
   "name": "@trisetide/vicissitude-plume",
-  "version": "0.1.0",
-  "description": "Elysium/Vicissitude-Plume (渡尘之羽): a generic multi-repository LLM Wiki memory plugin for DSH (planned; scaffold only)",
+  "version": "0.2.0",
+  "description": "Elysium/Vicissitude-Plume (渡尘之羽): a generic multi-repository LLM Wiki plugin for DSH",
   "license": "MIT",
   "type": "module",
   "main": "./lib/index.js",
@@ -10,6 +10,10 @@
     ".": {
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
+    },
+    "./client": {
+      "types": "./src/client/index.ts",
+      "default": "./lib/client.js"
     },
     "./src/*": "./src/*",
     "./package.json": "./package.json",
@@ -20,14 +24,17 @@
     "lib/**/*.d.ts",
     "lib/**/*.map",
     "src/**/*.ts",
+    "src/**/*.tsx",
+    "src/**/*.css",
     "cordis.patch.yml",
     "README.md",
     "README.en.md"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
     "test": "vitest run --maxWorkers=1 --no-file-parallelism",
-    "typecheck": "tsc --noEmit"
+    "build": "tsc -p tsconfig.build.json",
+    "bundle": "tsdown"
   },
   "engines": {
     "dsh": "^0.3.0-rc.4",
@@ -35,16 +42,60 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.2.1",
-    "@deepseek-ai/dsh": "^0.3.0-rc.4"
+    "@deepseek-ai/dsh": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-agent": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-connection": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-locale": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-conversation": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-renderer": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-settings": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-slots": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-credentials": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-error": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-session": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-typert-protocol": "^0.3.0-rc.4",
+    "@deepseek-ai/schemastery": "^3.20.1"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.2.1",
     "@deepseek-ai/dsh": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-agent-loop-testkit": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-locale": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-conversation": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-renderer": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-settings": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-slots": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-error": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.4",
+    "@deepseek-ai/schemastery": "^3.20.1",
     "@types/node": "^22.20.1",
+    "@types/react": "~19.3.0",
+    "@types/react-dom": "~19.3.0",
+    "lightningcss": "^1.33.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsdown": "^0.22.2",
     "typescript": "^6.0.3",
     "vitest": "^4.1.11"
   },
   "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    },
     "bundle": {
       "patch": "./cordis.patch.yml"
     }

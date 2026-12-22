@@ -1,88 +1,85 @@
-# vicissitude-plume · Vicissitude Plume
+# vicissitude-plume · Vicissitude-Plume
 
 > **Elysium/Vicissitude-Plume** — a generic multi-repository LLM Wiki memory plugin for DSH.
-> Status: **planned; repository initialized, not implemented**. There are no model tools, UI, or storage behavior yet. Do not install or mount this package in a running profile.
+> Status: **implemented** (Host + Web Client in one package; typecheck, tests, build and client bundle pass, including real DSH ToolsService/AgentLoop integration tests; live browser GUI interaction, real hosted-remote auth and real process-kill injection were NOT verified; listed in the Web profile bundle manifest; reload/restart required).
 
 ## What this plugin is
 
-Vicissitude-Plume is a standalone plugin that can be installed in any DSH profile. Users configure multiple Git memory repositories, choose one for each session, and let the model use five tools to search, read, commit, and lint a Markdown wiki in that session.
+Vicissitude-Plume is a standalone DSH plugin. Users configure multiple Git-backed memory repositories, pick one repository per session, and let the model search, read, commit and lint a Markdown Wiki through five ordinary global tools.
 
-Git + Markdown in each repository is the sole authority. SQLite is only a rebuildable search cache under `.cache/llm-wiki/`. The plugin does not create memory sessions, manage session presets, or provide per-tool switches; those remain with DSH and the user's existing tool-management plugin.
-
-Design documents live in the ElyH repository:
-- [Requirements (zh)](https://github.com/TriSeTide/Elysium-Harness/blob/master/docs/architecture/llm-wiki/REQUIREMENTS.zh.md)
-- [Development (zh)](https://github.com/TriSeTide/Elysium-Harness/blob/master/docs/architecture/llm-wiki/DEVELOPMENT.zh.md)
-- [Plugin contract (zh)](https://github.com/TriSeTide/Elysium-Harness/blob/master/docs/plugins/vicissitude-plume.zh.md)
+The authoritative text lives in **Git + Markdown**. SQLite is only a disposable, rebuildable derived search cache at `<repo>/.cache/llm-wiki/search.sqlite`. The plugin does not create memory sessions, manage presets, expose its own per-tool switches, or depend on any other ElyH plugin.
 
 ## Use cases
 
-1. Keep multiple independent wikis (personal memory, work notes, project knowledge).
-2. Let a new session inherit the workspace's last selection and change it at any time.
-3. Give the model a small, explicit memory interface instead of stuffing a whole wiki into the prompt.
-4. Keep human-readable Markdown and Git history as the source of truth, with optional SQLite acceleration.
+- Keep several independent Wiki repositories (personal memory, work notes, project knowledge) with separate Git history, search cache and pages.
+- New sessions default to no Wiki, or inherit the last selection of their workspace; the selection can be changed at any time after the session is created.
+- Give the model a small, explicit interface to query, read, commit and lint the Wiki instead of injecting a whole repository into the prompt.
 
 ## Advantages
 
-1. **Portable original text**: plain Markdown and standard Git, readable and recoverable without the plugin.
-2. **Repository isolation**: independent Git history and caches; one session binds to one wiki, with no cross-repository recall.
-3. **Verifiable writes**: `wiki_commit` is the only write entry; one changeset is one Git commit with stale-version rejection and idempotent retries.
-4. **Session-level selection**: choose at session creation or later; workspace inheritance is explicit and persistent.
-5. **Platform-agnostic**: no dependency on other ElyH plugins; an installed tool manager still controls per-tool availability unchanged.
+1. **Portable source**: ordinary Markdown and Git remain readable and recoverable without the plugin.
+2. **Repository isolation**: a session selects at most one repository; no cross-repository search, links or summaries.
+3. **Auditable writes**: `wiki_commit` is the single write entry; one change set is one Git commit with stale-revision rejection and idempotent retries.
+4. **No platform coupling**: independent of Daybreak-Sentinel, Relentless-Sword and Flawless-Ego; `dsh/` is never modified.
+5. **Secrets stay separate**: Git credentials are reusable entries; tokens/passwords live only in the DSH credentials service and never in repositories, state files, logs or UI output.
 
 ## Features
 
-These are planned; **none is implemented yet**.
-
-- Settings page: multiple wiki repositories, shared or separate Git credentials, connection tests, initialization and sync status.
-- Repository bootstrap: initialize empty local or remote repositories with `llm-wiki.json`, `.gitignore`, a minimal `wiki/index.md`, and a first commit; accept existing valid wikis; refuse ordinary non-empty Git repositories.
-- Session binding: the same repository picker in the new-session area and inside the session; default no selection; inherit the workspace's last changed selection; switch takes effect next model step.
-- Five model tools: `wiki_search`, `wiki_read`, `wiki_commit`, `wiki_history`, `wiki_lint`.
-- Commits: one changeset = one Git commit; stale `baseRevision` rejects the whole batch; idempotent retries; auto-push failures keep the local commit and show pending sync.
-- Search: per-repository SQLite FTS cache, fully rebuildable from Markdown at `HEAD`.
-- Read-only browser: search, page view, links/sources, version diff, lint findings.
+- **Settings section** (Settings → “Wiki memory”): add/edit/delete repositories; shared or independent HTTPS/SSH credential entries; connection tests; repository status (ready, current branch, worktree changes, commits ahead, last error, recovery flag); auto-push and retry sync; separate Git commit identity.
+- **Initialization and validation**: empty local directories/repositories or empty remotes get the minimal structure (`llm-wiki.json`, `.gitignore`, `wiki/index.md`) and a first commit (pushed for remotes); existing valid Wiki repositories attach directly; non-empty ordinary directories or Git repositories are rejected untouched.
+- **Session picker**: the selector is registered only in `conversation.input.left` (DSH renders it on the new-session page and in existing conversations; registering `conversation.hero.options` as well would show two selectors on a blank-session page). Choosing updates the session binding and workspace default immediately and takes effect from the next model step.
+- **Five global tools**: `wiki_search`, `wiki_read`, `wiki_commit`, `wiki_history`, `wiki_lint`; Chinese display names are registered through optional `ctx.inject(['relentlessSword'])` → `registerToolName` (works without that plugin). Sessions without a selected repository hide and deny these tools through standard session-scoped `tools.restrict({ deny })`; selecting releases the mask without touching another tool-management plugin's switches.
+- **Commit transaction**: `wiki_commit` validates every `baseRevision`, link, alias and source, persists a pending(old,new) pair before `update-ref`, builds objects/tree/commit through a temporary Git index, and switches HEAD with an expected-old `update-ref`; only then does it safely advance the worktree with `git read-tree -m -u old new` (never a force checkout) and refresh the cache. Failures create no commit; local user edits are never overwritten and conflicts/recovery return `WIKI_RECOVERY_CONFLICT` (`repairRepo` retries explicit safe reconciliation).
+- **Auto push**: after a successful commit, a remote repository with `autoPush` pushes non-forcefully. Failures keep the local commit and show sync pending; diverged/non-fast-forward remotes stop with a `diverged` state and never trigger pull/merge/rebase/force-push.
+- **Search cache**: per-repository `.cache/llm-wiki/search.sqlite` with SQLite FTS5 trigram; missing, corrupted or stale caches are rebuilt from HEAD Markdown. Rebuild failure returns `WIKI_INDEX_DEGRADED` (index degraded), never “no memories”. v1 only materialises `pages`/`page_fts`/`index_meta`; `log.md`/`catalog.json`/`links` tables are NOT implemented (links/backlinks are parsed from HEAD on demand; history comes from Git).
+- **Read-only browser** (Settings → “Wiki browser”): search, Markdown body, links/backlinks, sources and raw snapshots, version history with diffs, and lint. The client talks only through Connection RPC, never reads files or SQLite directly, and does not poll (it refreshes on same-origin plugin change events and window refocus).
+- **Bilingual locale**: every visible string has Chinese and English dictionaries.
 
 ## Requirements
 
-- DSH: `^0.3.0-rc.4`
-- Node.js: `^24.22.3 || >=26.13.1`
-- Git CLI (clone/commit/push; authentication prefers the system credential helper or keychain)
-- Optional: an existing DSH tool-management plugin (not required and not modified by this plugin)
+- DSH `^0.3.0-rc.4` (developed and verified with `0.3.0-rc.4`)
+- Node.js `^24.22.3 || >=26.13.1` (uses built-in `node:sqlite`; also runs on the current Node 22.20 test machine with an ExperimentalWarning)
+- Git CLI (clone/fetch/push/plumbing; prefers system Git credential helpers/ssh-agent; HTTPS secrets can be stored in the DSH credentials service from the settings page)
+- Optional: an existing DSH tool-management plugin; this plugin neither depends on nor modifies it
 
 ## Installation
 
-**Not installable yet**: this repository contains design docs and a placeholder scaffold only.
-
-After implementation and release, the planned installation is to add `@trisetide/vicissitude-plume` to the DSH profile's `dependencies` and `dsh.profile.bundles`. Do not mount it in a running profile before implementation.
+Add `@trisetide/vicissitude-plume` to the profile's `dependencies` and `dsh.profile.bundles`; the bundle patch is `cordis.patch.yml` with one `elysia-vicissitude-plume` row. Local development profiles use a `link:` dependency or install the package directory. Build with `pnpm install && pnpm run typecheck && pnpm test && pnpm run build && pnpm run bundle`.
 
 ## Configuration
 
-Planned settings page ("Wiki memory"): multiple repositories (name, local path or remote URL, branch, credential, auto-push), reusable Git credential entries, commit identity (name and email), and the per-session repository picker.
-
-Secrets are never stored in repositories or plain config. They use the DSH credential service, system credential helper, or keychain.
+- Plugin state lives in `dshHomePath('vicissitude-plume')` (passed via the bundle row's `stateDir`): `repositories.json`, `credentials.json`, `session-bindings.json`, `workspace-defaults.json`, `git-identity.json`. None contains plaintext secrets.
+- Each Wiki repository root has `llm-wiki.json` (`{ "format": "llm-wiki", "version": 1 }`), `.gitignore` (excludes `.cache/`), `wiki/**.md`, optional `sources/` and `raw/`. `.cache/` is excluded through both `.gitignore` and `.git/info/exclude`.
+- Credential entries are independent of repositories; one can be shared or each repository can have its own. HTTPS secrets are stored as DSH credential records (scope `vicissitude-plume`); SSH uses the system ssh-agent/known keys. Passwords in remote URLs are rejected; display and errors redact account info.
+- Commit identity (name/email) is configured separately from remote credentials.
 
 ## Usage
 
-Target flow: add and initialize a repository → choose it at session creation (or inherit the workspace choice) → the model uses the five tools; change the choice later in the same session. Sessions with no selection do not get these tools. A tool-management plugin still applies its own switches.
+1. Open Settings → “Wiki memory” and add/initialize one or more repositories, create credential entries and set secrets as needed, and save the commit identity.
+2. Pick a repository (or “Do not use a Wiki”) in the new-session page or the composer's “Wiki repository” selector. New sessions inherit the workspace's last choice.
+3. Once selected, the model sees the five Wiki tools from its next step; without a selection (or when a tool-management plugin turns a tool off) they are unavailable.
+4. Open Settings → “Wiki browser” for read-only inspection. Writes happen only through `wiki_commit` from a model or by editing the Git repository directly.
 
 ## Data and permissions
 
-- Each wiki is its own Git repository: `wiki/**.md`, `sources/`, `raw/`, `llm-wiki.json`, `.git/`.
-- `.cache/llm-wiki/search.sqlite` is derived, Git-ignored, and rebuildable.
-- The plugin adds no role or visibility system; local DSH and filesystem permissions apply.
-- Credentials and tokens live only in host credential storage or the system keychain, never in logs.
+- Uses DSH and local filesystem permissions; it adds no role/visibility system.
+- `wiki_commit` is the only write entry and requires the calling session's bound repository. Missing repository selection, unavailable repositories, auth failures, version conflicts, dirty worktrees, and link/alias/source errors fail with stable codes and create no partial commit.
+- `wiki_search`, `wiki_read`, `wiki_history` and `wiki_lint` are read-only; `wiki_search` may rebuild the derived cache.
+- Disabling/uninstalling the plugin unregisters its five global tools, every agent's session restriction, listeners, RPC endpoints and UI registrations. Repository files, plugin state and session bindings remain and are restored on remount.
 
 ## Development
 
-This is a standalone ElyH submodule repository. `package.json`, `cordis.patch.yml`, `tsconfig*.json`, and README files form the initial scaffold. Future work must follow the [ElyH plugin specification](https://github.com/TriSeTide/Elysium-Harness/blob/master/docs/architecture/elyh-plugin-spec.zh.md).
+- Host entry: `src/index.ts` (`name`, `inject: ['tools']`, `Config`, `apply`).
+- Host modules: `src/state.ts`, `src/repo/*`, `src/session/*`, `src/wiki/*`, `src/service.ts`, `src/tools.ts`.
+- Client: `src/client/index.ts`, `api.ts`, `locales.ts`, `RepoPicker.tsx`, `SettingsPage.tsx`, `WikiBrowserPage.tsx`; `tsdown` uses the vendored DSH client closure-factory preset (`build/`) to emit `lib/client.js`.
+- Tests (`tests/*.spec.ts`) use real Git repositories/bare remotes, real state files, real DSH ToolsService/AgentLoop (testkit) and Cordis contexts. They cover initialization, compatibility rejection, secret-free credentials, auto-push/failure/divergence, master-branch detection, automatic `.gitignore` rule, pre-existing-vs-new session inheritance, real session restrictions and external-mask intersection, real execution of all five tools, Chinese tool-name registration, idempotent/conflicting/old/archived commits, crash/recovery/race without overwrite, CAS, sources and lint, cache deletion/corruption rebuild, client RPC mapping, locale completeness, and server-render smoke tests.
 
 ```sh
-pnpm install
 pnpm run typecheck
 pnpm test
 pnpm run build
+pnpm run bundle
 ```
-
-The current tests only prove that the placeholder host plugin loads and disposes; they do not prove any feature works.
 
 ## 中文
 

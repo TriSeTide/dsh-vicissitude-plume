@@ -1,8 +1,32 @@
-import type { Context } from '@deepseek-ai/cordis';
-export declare const name = "vicissitude-plume";
 /**
- * Reserve the host entry for the generic multi-repository LLM Wiki plugin.
- * The feature implementation has not started; see docs/architecture/llm-wiki/DEVELOPMENT.zh.md in ElyH.
+ * Host entry of @trisetide/vicissitude-plume.
+ *
+ * Mounts one generic multi-repository LLM Wiki service: repository
+ * configuration, Git credentials, session selection/inheritance, five global
+ * model tools, Markdown+Git storage with a derived SQLite cache, and the
+ * read-only browser/settings Remote surface. No ElyH plugin is required.
+ * @module @trisetide/vicissitude-plume
  */
-export declare function apply(_ctx: Context): void;
+import type { Context } from '@deepseek-ai/cordis';
+import z from '@deepseek-ai/schemastery';
+/** Cordis plugin name. */
+export declare const name = "vicissitude-plume";
+/** Prerequisite host services. All other services are optional and resolved lazily. */
+export declare const inject: string[];
+/** Host configuration of the bundle row. */
+export interface Config {
+    /** Absolute plugin state directory under the harness home. */
+    stateDir: string;
+}
+/** Validation and defaults for {@link Config}. */
+export declare const Config: z<Config>;
+/**
+ * Mount the service and register its global tools and session gate.
+ * @param ctx - Host context carrying tools and optional credentials/sessions.
+ * @param config - plugin state directory.
+ */
+export declare function apply(ctx: Context, config: Config): Promise<void>;
+export { VicissitudePlumeService } from './service.ts';
+export { WIKI_TOOL_NAMES, WIKI_TOOL_NAME_ZH } from './types.ts';
+export { WikiError } from './errors.ts';
 //# sourceMappingURL=index.d.ts.map

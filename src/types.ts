@@ -1,0 +1,112 @@
+/**
+ * Host-side data model of Vicissitude-Plume.
+ * @module @trisetide/vicissitude-plume/types
+ */
+
+export type RepositoryKind = 'local' | 'remote'
+
+/** The ref switch a commit made, remembered before update-ref for crash-safe reconciliation. */
+export interface PendingReconcile {
+  readonly oldHead: string
+  readonly newHead: string
+}
+
+/** Persistent, secret-free configuration and last known sync state of one Wiki. */
+export interface RepositoryRecord {
+  readonly repoId: string
+  readonly name: string
+  readonly kind: RepositoryKind
+  /** Local absolute path, or the remote URL exactly as configured (never logged with userinfo). */
+  readonly location: string
+  /** Absolute working tree used for git commands (local path, or the managed clone). */
+  readonly localPath: string
+  readonly branch: string
+  readonly credentialRef: string | null
+  readonly autoPush: boolean
+  readonly formatVersion: 1
+  readonly createdAt: string
+  readonly updatedAt: string
+  /** Set when HEAD moved but workspace or cache reconciliation failed; null when healthy. */
+  readonly recovery: string | null
+  /** Non-null from before update-ref until worktree + cache are reconciled after the switch. */
+  readonly pendingReconcile: PendingReconcile | null
+  /** Last known sync facts; live git state is recomputed by the view builder. */
+  readonly sync: SyncState
+}
+
+export interface SyncState {
+  /** idle: no remote operation yet; pending: local commits await push; synced: last push succeeded. */
+  readonly state: 'idle' | 'pending' | 'synced' | 'failed' | 'diverged'
+  readonly lastError: string | null
+  readonly lastErrorCode: string | null
+  readonly lastAttemptAt: string | null
+  readonly commitsAhead: number
+}
+
+export interface CredentialMeta {
+  readonly credentialId: string
+  readonly name: string
+  /** HTTPS uses a DSH-stored username/token; SSH relies on the system ssh-agent. */
+  readonly type: 'https' | 'ssh'
+  readonly username: string | null
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
+export interface GitIdentity {
+  readonly name: string
+  readonly email: string
+}
+
+export interface BindingEntry {
+  readonly repoId: string | null
+  readonly updatedAt: string
+}
+
+/** Live view of one repository for the UI and RPC callers. */
+export interface RepoView extends RepositoryRecord {
+  /** Masked location safe for display and logs. */
+  readonly locationDisplay: string
+  readonly initialized: boolean
+  readonly currentBranch: string | null
+  readonly head: string | null
+  readonly dirty: boolean
+  readonly ready: boolean
+  /** UI-facing status: ready, needs-auth, sync-pending, sync-failed, diverged, unavailable, error. */
+  readonly status: 'ready' | 'needs-auth' | 'sync-pending' | 'sync-failed' | 'diverged' | 'unavailable' | 'error'
+  readonly lastError: string | null
+  readonly commitsAhead: number
+}
+
+/** Non-secret credential view; the secret is never returned. */
+export interface CredentialView extends CredentialMeta {
+  readonly secretSet: boolean
+}
+
+/** Add/edit patch accepted from the settings UI. */
+export interface RepositoryInput {
+  name: string
+  location: string
+  branch?: string
+  credentialRef?: string | null
+  autoPush?: boolean
+}
+
+export interface RepositoryPatch {
+  name?: string
+  location?: string
+  branch?: string
+  credentialRef?: string | null
+  autoPush?: boolean
+}
+
+export const WIKI_TOOL_NAMES = ['wiki_search', 'wiki_read', 'wiki_commit', 'wiki_history', 'wiki_lint'] as const
+export type WikiToolName = (typeof WIKI_TOOL_NAMES)[number]
+
+export const WIKI_TOOL_NAME_ZH: Record<WikiToolName, string> = {
+  wiki_search: '搜索记忆',
+  wiki_read: '读取记忆',
+  wiki_commit: '提交记忆',
+  wiki_history: '记忆历史',
+  wiki_lint: '检查记忆',
+}
