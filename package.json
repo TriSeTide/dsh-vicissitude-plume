@@ -1,7 +1,7 @@
 {
   "name": "@trisetide/vicissitude-plume",
-  "version": "0.2.0",
-  "description": "Elysium/Vicissitude-Plume (渡尘之羽): a generic multi-repository LLM Wiki plugin for DSH",
+  "version": "0.2.1",
+  "description": "Multi-repository LLM Wiki memory for DSH with branch-aware Git tools and a read-only browser",
   "license": "MIT",
   "type": "module",
   "main": "./lib/index.js",
