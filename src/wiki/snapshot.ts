@@ -6,7 +6,7 @@
 
 import { WikiError } from '../errors.ts'
 import type { RepoManager } from '../repo/manager.ts'
-import { headCommit, listTree, readBlobs } from '../repo/gitRepo.ts'
+import { listTree, readBlobs } from '../repo/gitRepo.ts'
 import { parsePage, type WikiPage } from './pages.ts'
 
 export interface SourceRecord {
@@ -36,12 +36,11 @@ export function parseSourceRecord(sourceId: string, text: string): { record?: So
   return { record: { sourceId, data, rawPath } }
 }
 
-/** Load all pages and source metadata at a revision (default HEAD). */
-export async function loadSnapshot(manager: RepoManager, repoId: string, ref?: string, signal?: AbortSignal): Promise<RepoSnapshot> {
+/** Load all pages and source metadata at an explicit commit (callers resolve the branch HEAD first). */
+export async function loadSnapshot(manager: RepoManager, repoId: string, ref: string, signal?: AbortSignal): Promise<RepoSnapshot> {
   const record = await manager.requireRecord(repoId)
-  let revision = ref
-  if (revision === undefined) revision = await headCommit(record.localPath, signal === undefined ? {} : { signal })
-  if (revision === undefined) throw new WikiError('WIKI_STORE_UNAVAILABLE', 'repository has no HEAD commit')
+  const revision = ref
+  if (revision === '') throw new WikiError('WIKI_STORE_UNAVAILABLE', 'repository has no commit for the requested branch')
   const entries = await listTree(record.localPath, revision, ['wiki', 'sources', 'raw'], signal)
   const wikiEntries = entries.filter(entry => entry.type === 'blob' && entry.path.startsWith('wiki/') && entry.path.endsWith('.md'))
   const sourceEntries = entries.filter(entry => {

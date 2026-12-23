@@ -98,6 +98,31 @@ describe('real DSH ToolsService + Agent integration', () => {
         const lint = await runTool('wiki_lint', {}) as { pageCount: number }
         expect(lint.pageCount).toBeGreaterThanOrEqual(2)
 
+        // Every tool can target another local branch; createBranch is explicit.
+        const featureCommit = await runTool('wiki_commit', {
+          idempotencyKey: 'integration-branch-commit', branch: 'feature', createBranch: true,
+          operations: [{ op: 'create', tempKey: 'seed', title: 'Feature Seed', path: 'wiki/feature-seed.md', body: 'Feature branch 记忆之羽 marker.\n' }],
+        }) as { branch: string; createdBranch: boolean; parentChangeSetId: string | null; pages: { pageId: string }[] }
+        expect(featureCommit.branch).toBe('feature')
+        expect(featureCommit.createdBranch).toBe(true)
+        expect(featureCommit.parentChangeSetId).toBe(committed.changeSetId)
+        const featurePageId = featureCommit.pages[0]!.pageId
+        const featureSearch = await runTool('wiki_search', { query: 'Feature branch', branch: 'feature' }) as { branch: string; items: { pageId: string }[] }
+        expect(featureSearch.branch).toBe('feature')
+        expect(featureSearch.items.map(item => item.pageId)).toContain(featurePageId)
+        const featureRead = await runTool('wiki_read', { ref: featurePageId, branch: 'feature' }) as { branch: string; body: string }
+        expect(featureRead.branch).toBe('feature')
+        expect(featureRead.body).toContain('Feature branch 记忆之羽 marker.')
+        const featureHistory = await runTool('wiki_history', { pageId: featurePageId, branch: 'feature' }) as { branch: string; versions: unknown[] }
+        expect(featureHistory.branch).toBe('feature')
+        expect(featureHistory.versions.length).toBeGreaterThan(0)
+        const featureLint = await runTool('wiki_lint', { branch: 'feature' }) as { branch: string; availableBranches: string[] }
+        expect(featureLint.branch).toBe('feature')
+        expect(featureLint.availableBranches).toEqual(['feature', 'main'])
+        const defaultSearch = await runTool('wiki_search', { query: 'Feature branch' }) as { branch: string; items: { pageId: string }[] }
+        expect(defaultSearch.branch).toBe('main')
+        expect(defaultSearch.items.map(item => item.pageId)).not.toContain(featurePageId)
+
         // Switching to no repository hides the tools again for the next step.
         await service.setSessionRepo({ sessionId: 'it-a1', repoId: null })
         expect(names(a1)).not.toContain('wiki_search')

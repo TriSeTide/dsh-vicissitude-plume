@@ -263,8 +263,10 @@ describe('branch detection, tracked .gitignore and divergence classification (re
         repoId: 'repo_redact', name: 'Redacted', kind: 'remote',
         location: 'https://alice@example.test/wiki.git', localPath: join(h.root, 'missing-clone'),
         branch: 'main', credentialRef: null, autoPush: false, formatVersion: 1,
+        legacyFingerprintBranch: 'main',
         createdAt: now, updatedAt: now, recovery: null, pendingReconcile: null,
         sync: { state: 'idle', lastError: null, lastErrorCode: null, lastAttemptAt: null, commitsAhead: 0 },
+        branchSync: {},
       })
     })
     const views = await h.manager.listViews()

@@ -24,8 +24,8 @@ export declare function parseSourceRecord(sourceId: string, text: string): {
     record?: SourceRecord;
     error?: string;
 };
-/** Load all pages and source metadata at a revision (default HEAD). */
-export declare function loadSnapshot(manager: RepoManager, repoId: string, ref?: string, signal?: AbortSignal): Promise<RepoSnapshot>;
+/** Load all pages and source metadata at an explicit commit (callers resolve the branch HEAD first). */
+export declare function loadSnapshot(manager: RepoManager, repoId: string, ref: string, signal?: AbortSignal): Promise<RepoSnapshot>;
 /** Resolve a source's raw snapshot path and verify it stays inside the repository tree. */
 export declare function resolveRawPath(record: SourceRecord, snapshot: RepoSnapshot): string | undefined;
 //# sourceMappingURL=snapshot.d.ts.map

@@ -20,7 +20,10 @@ export interface RepositoryRecord {
   readonly location: string
   /** Absolute working tree used for git commands (local path, or the managed clone). */
   readonly localPath: string
+  /** Default branch: every tool uses it when its optional `branch` argument is omitted. */
   readonly branch: string
+  /** Branch fixed at migration time for accepting pre-multi-branch (branch-less) request fingerprints. */
+  readonly legacyFingerprintBranch: string
   readonly credentialRef: string | null
   readonly autoPush: boolean
   readonly formatVersion: 1
@@ -32,6 +35,8 @@ export interface RepositoryRecord {
   readonly pendingReconcile: PendingReconcile | null
   /** Last known sync facts; live git state is recomputed by the view builder. */
   readonly sync: SyncState
+  /** Per-branch sync state for non-default branches. The default branch keeps using `sync` for compatibility. */
+  readonly branchSync: Readonly<Record<string, SyncState>>
 }
 
 export interface SyncState {
@@ -66,6 +71,8 @@ export interface RepoView extends RepositoryRecord {
   readonly locationDisplay: string
   readonly initialized: boolean
   readonly currentBranch: string | null
+  /** Local branch names available for reads and commits (sorted). */
+  readonly availableBranches: readonly string[]
   readonly head: string | null
   readonly dirty: boolean
   readonly ready: boolean

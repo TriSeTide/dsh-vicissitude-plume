@@ -41,6 +41,9 @@ export const WIKI_ERROR_CODES = [
   'WIKI_INDEX_DEGRADED',
   'WIKI_REMOTE_DIVERGED',
   'WIKI_BRANCH_MISMATCH',
+  'WIKI_BRANCH_NOT_FOUND',
+  'WIKI_BRANCH_EXISTS',
+  'WIKI_BRANCH_REQUIRED',
   'WIKI_ACTOR_REQUIRED',
   'WIKI_BUSY',
 ] as const
@@ -49,9 +52,13 @@ export type WikiErrorCode = (typeof WIKI_ERROR_CODES)[number]
 
 /** One structured plugin failure. */
 export class WikiError extends HarnessError {
-  constructor(code: WikiErrorCode, message: string, options?: ErrorOptions) {
+  /** Machine-readable details (for example `availableBranches` on branch errors). */
+  readonly details: Readonly<Record<string, unknown>>
+
+  constructor(code: WikiErrorCode, message: string, options?: ErrorOptions & { readonly details?: Readonly<Record<string, unknown>> }) {
     super(message, code, options)
     this.name = 'WikiError'
+    this.details = options?.details ?? {}
   }
 }
 
@@ -107,6 +114,9 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'vicissitudePlume/WIKI_INDEX_DEGRADED': Readonly<Record<string, unknown>>
     'vicissitudePlume/WIKI_REMOTE_DIVERGED': Readonly<Record<string, unknown>>
     'vicissitudePlume/WIKI_BRANCH_MISMATCH': Readonly<Record<string, unknown>>
+    'vicissitudePlume/WIKI_BRANCH_NOT_FOUND': Readonly<Record<string, unknown>>
+    'vicissitudePlume/WIKI_BRANCH_EXISTS': Readonly<Record<string, unknown>>
+    'vicissitudePlume/WIKI_BRANCH_REQUIRED': Readonly<Record<string, unknown>>
     'vicissitudePlume/WIKI_ACTOR_REQUIRED': Readonly<Record<string, unknown>>
     'vicissitudePlume/WIKI_BUSY': Readonly<Record<string, unknown>>
     'vicissitudePlume/WIKI_INTERNAL': Readonly<Record<string, unknown>>

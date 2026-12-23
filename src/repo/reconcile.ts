@@ -13,7 +13,7 @@ import { WikiError, errorMessage } from '../errors.ts'
 import type { RepoManager } from './manager.ts'
 import type { SearchService } from '../wiki/search.ts'
 import {
-  hasUnstagedChanges, headCommit, indexTree, revisionTree, safeSwitchWorktree, untrackedFiles, worktreeStatus,
+  currentBranch, hasUnstagedChanges, headCommit, indexTree, revisionTree, safeSwitchWorktree, untrackedFiles, worktreeStatus,
 } from './gitRepo.ts'
 
 export interface ReconcileDeps {
@@ -44,18 +44,18 @@ export async function inspectWorktree(cwd: string, signal?: AbortSignal): Promis
   }
 }
 
-async function rebuildCache(deps: ReconcileDeps, repoId: string, signal?: AbortSignal): Promise<string | null> {
+async function rebuildCache(deps: ReconcileDeps, repoId: string, branch: string, signal?: AbortSignal): Promise<string | null> {
   try {
-    await deps.search.ensureFresh(repoId, signal)
+    await deps.search.ensureFresh(repoId, branch, signal)
     return null
   } catch (error: unknown) {
     return `cache rebuild failed: ${errorMessage(error)}`
   }
 }
 
-async function finalizeSynced(deps: ReconcileDeps, repoId: string, signal?: AbortSignal): Promise<void> {
+async function finalizeSynced(deps: ReconcileDeps, repoId: string, branch: string, signal?: AbortSignal): Promise<void> {
   await deps.manager.setPendingReconcile(repoId, null)
-  const cacheProblem = await rebuildCache(deps, repoId, signal)
+  const cacheProblem = await rebuildCache(deps, repoId, branch, signal)
   await deps.manager.markRecovery(repoId, cacheProblem)
 }
 
@@ -64,11 +64,12 @@ async function finalizeSynced(deps: ReconcileDeps, repoId: string, signal?: Abor
  * Throws WIKI_RECOVERY_CONFLICT and leaves every file untouched when local
  * changes make an automatic reconciliation unsafe.
  */
-export async function reconcileBeforeWrite(deps: ReconcileDeps, repoId: string, signal?: AbortSignal): Promise<void> {
+export async function reconcileBeforeWrite(deps: ReconcileDeps, repoId: string, branch?: string, signal?: AbortSignal): Promise<void> {
   const record = await deps.manager.requireRecord(repoId)
   const pending = record.pendingReconcile
   if (pending === null && record.recovery === null) return
   const cwd = record.localPath
+  const targetBranch = branch ?? (await currentBranch(cwd, signal === undefined ? {} : { signal })) ?? record.branch
   const info = await inspectWorktree(cwd, signal)
   const status = await worktreeStatus(cwd, signal)
 
@@ -76,7 +77,7 @@ export async function reconcileBeforeWrite(deps: ReconcileDeps, repoId: string, 
     if (info.head === pending.oldHead) {
       // update-ref never happened: there is no ref/worktree drift. Drop the intent, refresh cache best-effort.
       await deps.manager.setPendingReconcile(repoId, null)
-      const cacheProblem = await rebuildCache(deps, repoId, signal)
+      const cacheProblem = await rebuildCache(deps, repoId, targetBranch, signal)
       await deps.manager.markRecovery(repoId, cacheProblem)
       return
     }
@@ -86,7 +87,7 @@ export async function reconcileBeforeWrite(deps: ReconcileDeps, repoId: string, 
       throw new WikiError('WIKI_RECOVERY_CONFLICT', message)
     }
     if (info.cleanRelativeHead) {
-      await finalizeSynced(deps, repoId, signal)
+      await finalizeSynced(deps, repoId, targetBranch, signal)
       return
     }
     const oldTree = await revisionTree(cwd, pending.oldHead, signal)
@@ -95,7 +96,7 @@ export async function reconcileBeforeWrite(deps: ReconcileDeps, repoId: string, 
     if (safeToMerge) {
       const switched = await safeSwitchWorktree(cwd, pending.oldHead, pending.newHead, signal)
       if (switched.ok) {
-        await finalizeSynced(deps, repoId, signal)
+        await finalizeSynced(deps, repoId, targetBranch, signal)
         return
       }
       const message = `worktree sync blocked (${switched.detail}); local changes were left untouched; resolve them manually and retry`
@@ -110,7 +111,7 @@ export async function reconcileBeforeWrite(deps: ReconcileDeps, repoId: string, 
 
   // Recovery marker without a pending pair: only clear it when the worktree already matches HEAD.
   if (info.cleanRelativeHead) {
-    const cacheProblem = await rebuildCache(deps, repoId, signal)
+    const cacheProblem = await rebuildCache(deps, repoId, targetBranch, signal)
     await deps.manager.markRecovery(repoId, cacheProblem)
     return
   }
@@ -124,7 +125,7 @@ export async function reconcileBeforeWrite(deps: ReconcileDeps, repoId: string, 
  * returned. A test hook may throw to simulate a crash (pending state remains).
  */
 export async function finishCommitReconcile(
-  deps: ReconcileDeps, repoId: string, oldHead: string, newHead: string, signal?: AbortSignal,
+  deps: ReconcileDeps, repoId: string, branch: string, oldHead: string, newHead: string, signal?: AbortSignal,
   beforeWorktreeSync?: (info: { oldHead: string; newHead: string }) => Promise<void> | void,
 ): Promise<string | null> {
   const record = await deps.manager.requireRecord(repoId)
@@ -138,7 +139,7 @@ export async function finishCommitReconcile(
   }
   if (problem === null) {
     await deps.manager.setPendingReconcile(repoId, null)
-    const cacheProblem = await rebuildCache(deps, repoId, signal)
+    const cacheProblem = await rebuildCache(deps, repoId, branch, signal)
     await deps.manager.markRecovery(repoId, cacheProblem)
     return cacheProblem
   }

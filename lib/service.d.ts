@@ -74,7 +74,7 @@ export declare class VicissitudePlumeService extends TypertRemoteService {
     /** Delete repository configuration (files and bindings are kept). */
     deleteRepo(repoId: string): Promise<HostSnapshot>;
     /** Retry a pending push without pull/rebase/force. */
-    retrySync(repoId: string): Promise<HostSnapshot>;
+    retrySync(repoId: string, branch?: string): Promise<HostSnapshot>;
     /** Retry safe reconciliation of a pending commit / recovery marker without ever forcing a checkout. */
     repairRepo(repoId: string): Promise<HostSnapshot>;
     /** Test a remote location with an optional stored credential. */
@@ -115,6 +115,7 @@ export declare class VicissitudePlumeService extends TypertRemoteService {
     browse(input: {
         repoId: string;
         includeArchived?: boolean;
+        branch?: string;
     }): Promise<Awaited<ReturnType<WikiService['listPages']>>>;
     browserSearch(input: {
         repoId: string;
@@ -127,6 +128,7 @@ export declare class VicissitudePlumeService extends TypertRemoteService {
     } & HistoryInput): Promise<unknown>;
     browserLint(input: {
         repoId: string;
+        branch?: string;
     }): Promise<unknown>;
     private repoForTool;
     /** Backend of wiki_search. */
@@ -136,7 +138,9 @@ export declare class VicissitudePlumeService extends TypertRemoteService {
     /** Backend of wiki_history. */
     toolHistory(sessionId: string | undefined, hasToolStep: boolean, input: HistoryInput, signal: AbortSignal): Promise<unknown>;
     /** Backend of wiki_lint. */
-    toolLint(sessionId: string | undefined, hasToolStep: boolean, signal: AbortSignal): Promise<unknown>;
+    toolLint(sessionId: string | undefined, hasToolStep: boolean, input: {
+        readonly branch?: unknown;
+    }, signal: AbortSignal): Promise<unknown>;
     /** Backend of wiki_commit (the only writing tool). */
     toolCommit(sessionId: string | undefined, hasToolStep: boolean, input: WikiCommitInput, signal: AbortSignal): Promise<WikiCommitResult>;
 }

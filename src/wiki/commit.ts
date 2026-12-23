@@ -10,8 +10,10 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { WikiError, errorMessage } from '../errors.ts'
 import type { RepoManager } from '../repo/manager.ts'
+import { syncForBranch } from '../repo/manager.ts'
+import { branchNotFoundError, validateBranchName } from '../repo/branches.ts'
 import {
-  commitInfo, currentBranch, headCommit, listTree, parseTrailers, readBlobs,
+  branchCommit, commitInfo, currentBranch, listLocalBranches, listTree, parseTrailers, readBlobs,
   worktreeStatus, type CommitInfo,
 } from '../repo/gitRepo.ts'
 import { finishCommitReconcile, reconcileBeforeWrite } from '../repo/reconcile.ts'
@@ -42,6 +44,10 @@ export interface WikiCommitInput {
   readonly idempotencyKey?: unknown
   readonly operations?: unknown
   readonly note?: unknown
+  /** Target local branch; omitted uses the repository default branch. */
+  readonly branch?: unknown
+  /** Explicitly create the target branch from the default branch HEAD before committing. */
+  readonly createBranch?: unknown
 }
 
 export interface CommitPageResult {
@@ -56,6 +62,8 @@ export interface CommitPageResult {
 
 export interface WikiCommitResult {
   readonly repoId: string
+  readonly branch: string
+  readonly createdBranch: boolean
   readonly changeSetId: string
   readonly parentChangeSetId: string | null
   readonly head: string
@@ -72,13 +80,24 @@ function canonical(value: unknown): string {
   return `{${Object.keys(record).sort().map(key => `${JSON.stringify(key)}:${canonical(record[key])}`).join(',')}}`
 }
 
-function fingerprintOf(input: WikiCommitInput): string {
-  return createHash('sha256').update(canonical({ operations: input.operations, note: input.note ?? null })).digest('hex')
+/** Normalize the optional commit note exactly as the pre-multibranch implementation did. */
+export function normalizeCommitNote(value: unknown): string | undefined {
+  return typeof value === 'string' ? value.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 500) : undefined
 }
 
-async function findCommitByKey(cwd: string, key: string): Promise<{ commit: string; info: CommitInfo } | undefined> {
+/** Fixed branch-scoped request fingerprint for commits written since the multi-branch fix. */
+export function branchRequestFingerprint(operations: unknown, normalizedNote: string | undefined, branch: string): string {
+  return createHash('sha256').update(canonical({ operations, note: normalizedNote ?? null, branch })).digest('hex')
+}
+
+/** Original pre-multibranch fingerprint (operations + normalized note only), accepted only for legacy commits. */
+export function legacyRequestFingerprint(operations: unknown, normalizedNote: string | undefined): string {
+  return createHash('sha256').update(canonical({ operations, note: normalizedNote ?? null })).digest('hex')
+}
+
+async function findCommitByKey(cwd: string, key: string, ref: string): Promise<{ commit: string; info: CommitInfo } | undefined> {
   const needle = `Idempotency-Key: ${key}`
-  const result = await runGit(['log', '--format=%H', '--fixed-strings', `--grep=${needle}`, 'HEAD'], {
+  const result = await runGit(['log', '--format=%H', '--fixed-strings', `--grep=${needle}`, ref], {
     cwd, allowNonZero: true,
   })
   if (result.code !== 0) return undefined
@@ -385,44 +404,117 @@ export async function executeWikiCommit(ctx: CommitContext, input: WikiCommitInp
     throw new WikiError('WIKI_INVALID_OPERATION', 'operations must be a non-empty array of at most 200 entries')
   }
   if (input.note !== undefined && typeof input.note !== 'string') throw new WikiError('WIKI_INVALID_INPUT', 'note must be a string')
-  const note = typeof input.note === 'string' ? input.note.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 500) : undefined
+  if (input.createBranch !== undefined && typeof input.createBranch !== 'boolean') throw new WikiError('WIKI_INVALID_INPUT', 'createBranch must be a boolean')
+  if (input.branch !== undefined && typeof input.branch !== 'string') throw new WikiError('WIKI_INVALID_INPUT', 'branch must be a string')
+  const note = normalizeCommitNote(input.note)
   if (typeof ctx.sessionId !== 'string' || ctx.sessionId.trim() === '' || /[\r\n]/.test(ctx.sessionId)) {
     throw new WikiError('WIKI_ACTOR_REQUIRED', 'wiki_commit requires an active calling Session')
   }
-  const fingerprint = fingerprintOf({ operations: input.operations, note })
-  await reconcileBeforeWrite({ manager: ctx.manager, search: ctx.search }, ctx.repoId, signal)
   let record = await ctx.manager.requireRecord(ctx.repoId)
   const cwd = record.localPath
   const signalOption = signal === undefined ? {} : { signal }
+  const availableBranches = await listLocalBranches(cwd, signal)
+  const requestedBranch = input.branch === undefined ? undefined : await validateBranchName(cwd, input.branch, signal)
+  const createBranch = input.createBranch === true
+  if (createBranch && requestedBranch === undefined) {
+    throw new WikiError('WIKI_BRANCH_REQUIRED', `createBranch requires an explicit branch argument; available branches: ${availableBranches.length === 0 ? '(none)' : availableBranches.join(', ')}`, {
+      details: { defaultBranch: record.branch, availableBranches: [...availableBranches] },
+    })
+  }
+  const targetBranch = requestedBranch ?? record.branch
+  const exists = availableBranches.includes(targetBranch)
+  const checkedOut = await currentBranch(cwd, signalOption)
+  const isCheckedOut = exists && checkedOut === targetBranch
 
-  // Idempotent replay is checked before baseRevision validation so a lost response can be recovered later.
-  const replay = await findCommitByKey(cwd, key)
-  if (replay !== undefined) {
-    const stored = parseTrailers(replay.info.message).requestFingerprint
-    if (stored !== fingerprint) {
-      throw new WikiError('WIKI_IDEMPOTENCY_MISMATCH', `idempotency key was already used for a different request: ${key}`)
+  // Only the checked-out branch touches the worktree, so only it runs the
+  // crash-safe reconciliation flow that existed before multi-branch support.
+  if (isCheckedOut) {
+    await reconcileBeforeWrite({ manager: ctx.manager, search: ctx.search }, ctx.repoId, targetBranch, signal)
+    record = await ctx.manager.requireRecord(ctx.repoId)
+  }
+  const fingerprint = branchRequestFingerprint(input.operations, note, targetBranch)
+  const legacyFingerprint = legacyRequestFingerprint(input.operations, note)
+
+  let head: string
+  let createdBranch = false
+  if (exists) {
+    const existingHead = await branchCommit(cwd, targetBranch, signal)
+    if (existingHead === undefined) throw branchNotFoundError(targetBranch, record.branch, availableBranches)
+    head = existingHead
+    const legacyReplayForNoBranch = async (): Promise<{ candidate: { commit: string; info: CommitInfo }; branch: string } | undefined> => {
+      // An old caller never sent branch and now resolves to a changed default.
+      // Its legacy (branch-less, no Target-Branch trailer) request was frozen to
+      // the recorded legacy branch by migration, so keep its retry behavior
+      // consistent without letting new branch-scoped commits replay across branches.
+      if (input.branch !== undefined || record.legacyFingerprintBranch === targetBranch) return undefined
+      const legacyHead = await branchCommit(cwd, record.legacyFingerprintBranch, signal)
+      if (legacyHead === undefined) return undefined
+      const candidate = await findCommitByKey(cwd, key, legacyHead)
+      if (candidate === undefined) return undefined
+      const candidateTrailers = parseTrailers(candidate.info.message)
+      if (candidateTrailers.targetBranch !== null || candidateTrailers.requestFingerprint !== legacyFingerprint) return undefined
+      return { candidate, branch: record.legacyFingerprintBranch }
     }
-    const rebuilt = await replayResult(cwd, replay.commit, replay.info)
-    let sync = record.sync
-    if (sync.state === 'pending' && record.autoPush) {
-      try { sync = await ctx.manager.pushNow(ctx.repoId, signal) } catch { sync = (await ctx.manager.requireRecord(ctx.repoId)).sync }
+    // Idempotent replay is checked before branch-exists and baseRevision errors
+    // so a lost response (including a createBranch response) can be recovered.
+    let replay = await findCommitByKey(cwd, key, head)
+    let replayBranch = targetBranch
+    if (replay !== undefined) {
+      const trailers = parseTrailers(replay.info.message)
+      const stored = trailers.requestFingerprint
+      const matchesBranch = stored === fingerprint && (trailers.targetBranch === null || trailers.targetBranch === targetBranch)
+      // Pre-multibranch commits had no branch in the fingerprint (and no
+      // Target-Branch trailer). Accept their legacy formula only against the
+      // frozen legacy branch recorded at migration time; if the default branch
+      // later changes, that legacy branch does not move with it.
+      const matchesLegacy = trailers.targetBranch === null && stored === legacyFingerprint
+        && targetBranch === record.legacyFingerprintBranch
+      if (!matchesBranch && !matchesLegacy) {
+        const legacy = await legacyReplayForNoBranch()
+        if (legacy === undefined) {
+          throw new WikiError('WIKI_IDEMPOTENCY_MISMATCH', `idempotency key was already used for a different request: ${key}`)
+        }
+        replay = legacy.candidate
+        replayBranch = legacy.branch
+      }
+    } else {
+      const legacy = await legacyReplayForNoBranch()
+      if (legacy !== undefined) {
+        replay = legacy.candidate
+        replayBranch = legacy.branch
+      }
     }
-    return {
-      repoId: ctx.repoId, changeSetId: replay.commit, parentChangeSetId: rebuilt.parent,
-      head: replay.commit, replayed: true, pages: rebuilt.pages, sync,
-      recovery: record.recovery,
+    if (replay !== undefined) {
+      const rebuilt = await replayResult(cwd, replay.commit, replay.info)
+      let sync = syncForBranch(record, replayBranch)
+      if (sync.state === 'pending' && record.autoPush) {
+        try { sync = await ctx.manager.pushNow(ctx.repoId, replayBranch, signal) } catch { sync = syncForBranch(await ctx.manager.requireRecord(ctx.repoId), replayBranch) }
+      }
+      return {
+        repoId: ctx.repoId, branch: replayBranch, createdBranch: false, changeSetId: replay.commit, parentChangeSetId: rebuilt.parent,
+        head: replay.commit, replayed: true, pages: rebuilt.pages, sync,
+        recovery: checkedOut === replayBranch ? record.recovery : null,
+      }
     }
+    if (createBranch) {
+      throw new WikiError('WIKI_BRANCH_EXISTS', `branch "${targetBranch}" already exists; omit createBranch to commit to it; available branches: ${availableBranches.join(', ') || '(none)'}`, {
+        details: { branch: targetBranch, defaultBranch: record.branch, availableBranches: [...availableBranches] },
+      })
+    }
+  } else {
+    if (!createBranch) throw branchNotFoundError(targetBranch, record.branch, availableBranches)
+    if (targetBranch === record.branch) throw branchNotFoundError(record.branch, record.branch, availableBranches)
+    const defaultHead = await branchCommit(cwd, record.branch, signal)
+    if (defaultHead === undefined) throw branchNotFoundError(record.branch, record.branch, availableBranches)
+    head = defaultHead
+    createdBranch = true
   }
 
-  const head = await headCommit(cwd, signalOption)
-  if (head === undefined) throw new WikiError('WIKI_STORE_UNAVAILABLE', 'repository has no HEAD commit')
-  const branch = await currentBranch(cwd, signalOption)
-  if (branch !== record.branch) {
-    throw new WikiError('WIKI_BRANCH_MISMATCH', `repository is on branch ${branch ?? '(detached)'} but configured for ${record.branch}`)
-  }
-  const status = await worktreeStatus(cwd, signal)
-  if (!status.clean) {
-    throw new WikiError('WIKI_WORKTREE_DIRTY', `worktree has uncommitted changes; refusing to overwrite: ${status.changes.slice(0, 5).join('; ')}`)
+  if (isCheckedOut) {
+    const status = await worktreeStatus(cwd, signal)
+    if (!status.clean) {
+      throw new WikiError('WIKI_WORKTREE_DIRTY', `worktree has uncommitted changes; refusing to overwrite: ${status.changes.slice(0, 5).join('; ')}`)
+    }
   }
   const snapshot = await loadSnapshot(ctx.manager, ctx.repoId, head, signal)
   const prepared = preparePages(input.operations as CommitOperationInput[], snapshot)
@@ -451,49 +543,67 @@ export async function executeWikiCommit(ctx: CommitContext, input: WikiCommitInp
       .join(', ')
     const lines = [`wiki: ${summary}`, '']
     if (note !== undefined && note !== '') lines.push(note, '')
-    lines.push(`Actor-Session: ${ctx.sessionId}`, `Idempotency-Key: ${key}`, `Request-Fingerprint: ${fingerprint}`)
+    lines.push(`Actor-Session: ${ctx.sessionId}`, `Idempotency-Key: ${key}`, `Request-Fingerprint: ${fingerprint}`, `Target-Branch: ${targetBranch}`)
     const message = `${lines.join('\n')}\n`
     await writeFile(messageFile, message, 'utf8')
     const commitOutput = await runGit([
       'commit-tree', tree, '-p', head, '-F', messageFile,
     ], { cwd, ...signalOption })
     const newCommit = commitOutput.stdout.toString('utf8').trim()
-    // Persist the intended switch BEFORE update-ref so a crash at any point leaves a recoverable pending pair.
-    await ctx.manager.setPendingReconcile(ctx.repoId, { oldHead: head, newHead: newCommit })
+    // Only the checked-out branch needs a persisted worktree reconciliation pair;
+    // another branch is updated purely through its ref with no checkout/reset.
+    if (isCheckedOut) {
+      await ctx.manager.setPendingReconcile(ctx.repoId, { oldHead: head, newHead: newCommit })
+    }
     await hooks.beforeUpdateRef?.({ oldHead: head, newHead: newCommit })
-    const update = await runGit(['update-ref', '-m', `wiki_commit ${key.slice(0, 40)}`, 'HEAD', newCommit, head], {
+    // expected-old CAS on refs/heads/<target>; an empty old value means "must not exist yet".
+    const update = await runGit(['update-ref', '-m', `wiki_commit ${key.slice(0, 40)}`, `refs/heads/${targetBranch}`, newCommit, exists ? head : ''], {
       cwd, allowNonZero: true, ...signalOption,
     })
     if (update.code !== 0) {
-      try { await ctx.manager.setPendingReconcile(ctx.repoId, null) } catch { /* leave recovery details to the thrown error */ }
-      const after = await headCommit(cwd, signalOption)
-      if (after !== head) {
-        throw new WikiError('WIKI_REF_CONFLICT', `HEAD moved concurrently from ${head} to ${after ?? '(unknown)'}; re-read and retry`)
+      if (isCheckedOut) {
+        try { await ctx.manager.setPendingReconcile(ctx.repoId, null) } catch { /* leave recovery details to the thrown error */ }
       }
-      throw new WikiError('WIKI_GIT_FAILED', `cannot switch HEAD atomically: ${update.stderr.trim()}`)
+      const after = await branchCommit(cwd, targetBranch, signal)
+      const moved = exists ? after !== head : after !== undefined
+      if (moved) {
+        throw new WikiError('WIKI_REF_CONFLICT', `branch ${targetBranch} moved concurrently from ${exists ? head : '(absent)'} to ${after ?? '(deleted)'}; re-read and retry`)
+      }
+      throw new WikiError('WIKI_GIT_FAILED', `cannot update branch ${targetBranch} atomically: ${update.stderr.trim()}`)
     }
-    // A hook throwing here simulates a process crash right after the ref switch (pending pair remains).
+    // A hook throwing here simulates a process crash right after the ref switch (pending pair remains for a checked-out branch).
     await hooks.afterUpdateRef?.({ oldHead: head, newHead: newCommit })
     const commitPages: CommitPageResult[] = results.map(({ page, revision }) => ({
       pageId: page.pageId, path: page.path, revision, title: page.meta.title, status: page.meta.status,
       ...(page.meta.kind === undefined ? {} : { kind: page.meta.kind }), action: page.action,
     })).sort((left, right) => left.path.localeCompare(right.path))
 
-    // HEAD now points at the complete new commit. Safe reconciliation failures are recorded, never reported as commit failure.
-    let recovery: string | null
-    try {
-      recovery = await finishCommitReconcile(
-        { manager: ctx.manager, search: ctx.search }, ctx.repoId, head, newCommit, signal, hooks.beforeWorktreeSync,
-      )
-    } catch (error: unknown) {
-      recovery = `post-commit reconciliation failed: ${errorMessage(error)}`
+    // The target ref now points at the complete new commit. Safe worktree/cache
+    // reconciliation failures are recorded, never reported as commit failure.
+    let recovery: string | null = null
+    if (isCheckedOut) {
+      try {
+        recovery = await finishCommitReconcile(
+          { manager: ctx.manager, search: ctx.search }, ctx.repoId, targetBranch, head, newCommit, signal, hooks.beforeWorktreeSync,
+        )
+      } catch (error: unknown) {
+        recovery = `post-commit reconciliation failed: ${errorMessage(error)}`
+      }
+    } else {
+      // A non-checked-out branch has no worktree or index to advance. Refresh
+      // only its derived cache; a failure leaves a stale cache that rebuilds later.
+      try {
+        await ctx.search.ensureFresh(ctx.repoId, targetBranch, signal)
+      } catch (error: unknown) {
+        recovery = `cache rebuild failed: ${errorMessage(error)}`
+      }
     }
-    let sync = record.sync
-    try { sync = await ctx.manager.afterCommit(ctx.repoId, signal) } catch {
-      sync = { state: 'pending', lastError: 'sync state update failed', lastErrorCode: 'WIKI_GIT_FAILED', lastAttemptAt: new Date().toISOString(), commitsAhead: record.sync.commitsAhead + 1 }
+    let sync: SyncState
+    try { sync = await ctx.manager.afterCommit(ctx.repoId, targetBranch, signal) } catch {
+      sync = { state: 'pending', lastError: 'sync state update failed', lastErrorCode: 'WIKI_GIT_FAILED', lastAttemptAt: new Date().toISOString(), commitsAhead: syncForBranch(record, targetBranch).commitsAhead + 1 }
     }
     return {
-      repoId: ctx.repoId, changeSetId: newCommit, parentChangeSetId: head, head: newCommit,
+      repoId: ctx.repoId, branch: targetBranch, createdBranch, changeSetId: newCommit, parentChangeSetId: head, head: newCommit,
       replayed: false, pages: commitPages, sync, recovery,
     }
   } finally {

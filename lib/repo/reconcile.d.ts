@@ -29,13 +29,13 @@ export declare function inspectWorktree(cwd: string, signal?: AbortSignal): Prom
  * Throws WIKI_RECOVERY_CONFLICT and leaves every file untouched when local
  * changes make an automatic reconciliation unsafe.
  */
-export declare function reconcileBeforeWrite(deps: ReconcileDeps, repoId: string, signal?: AbortSignal): Promise<void>;
+export declare function reconcileBeforeWrite(deps: ReconcileDeps, repoId: string, branch?: string, signal?: AbortSignal): Promise<void>;
 /**
  * Reconcile right after a successful update-ref. Never throws for a blocked
  * switch: the commit is durable, so the problem is recorded as recovery and
  * returned. A test hook may throw to simulate a crash (pending state remains).
  */
-export declare function finishCommitReconcile(deps: ReconcileDeps, repoId: string, oldHead: string, newHead: string, signal?: AbortSignal, beforeWorktreeSync?: (info: {
+export declare function finishCommitReconcile(deps: ReconcileDeps, repoId: string, branch: string, oldHead: string, newHead: string, signal?: AbortSignal, beforeWorktreeSync?: (info: {
     oldHead: string;
     newHead: string;
 }) => Promise<void> | void): Promise<string | null>;

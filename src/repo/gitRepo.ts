@@ -33,6 +33,29 @@ export async function currentBranch(cwd: string, options: Pick<RepoGitOptions, '
   return branch === '' ? undefined : branch
 }
 
+/** Local branch names under refs/heads, sorted. Never includes a remote ref or a revision. */
+export async function listLocalBranches(cwd: string, signal?: AbortSignal): Promise<string[]> {
+  const result = await runGit(['for-each-ref', '--format=%(refname)', 'refs/heads'], {
+    cwd, ...(signal === undefined ? {} : { signal }),
+  })
+  return result.stdout.toString('utf8').split('\n')
+    .map(line => line.trim())
+    .filter(line => line.startsWith('refs/heads/'))
+    .map(line => line.slice('refs/heads/'.length))
+    .filter(line => line !== '')
+    .sort()
+}
+
+/** Resolve exactly refs/heads/<branch> to its commit, or undefined when that branch does not exist. */
+export async function branchCommit(cwd: string, branch: string, signal?: AbortSignal): Promise<string | undefined> {
+  const result = await runGit(['show-ref', '--verify', '--hash', `refs/heads/${branch}`], {
+    cwd, allowNonZero: true, ...(signal === undefined ? {} : { signal }),
+  })
+  if (result.code !== 0) return undefined
+  const oid = result.stdout.toString('utf8').trim()
+  return oid === '' ? undefined : oid
+}
+
 /** Whether the working tree (including untracked non-ignored files) is clean. */
 export async function worktreeStatus(cwd: string, signal?: AbortSignal): Promise<{ clean: boolean; changes: string[] }> {
   const current = await headCommit(cwd, signal === undefined ? {} : { signal })
@@ -135,6 +158,7 @@ export interface TrailerSet {
   readonly actorSession: string | null
   readonly idempotencyKey: string | null
   readonly requestFingerprint: string | null
+  readonly targetBranch: string | null
 }
 
 /** Parse the plugin's trailers from the last paragraph of a commit message. */
@@ -148,13 +172,14 @@ export function parseTrailers(message: string): TrailerSet {
     const colon = line.indexOf(':')
     if (colon <= 0) break
     const key = line.slice(0, colon).trim()
-    if (key !== 'Actor-Session' && key !== 'Idempotency-Key' && key !== 'Request-Fingerprint') break
+    if (key !== 'Actor-Session' && key !== 'Idempotency-Key' && key !== 'Request-Fingerprint' && key !== 'Target-Branch') break
     trailers[key] = line.slice(colon + 1).trim()
   }
   return {
     actorSession: trailers['Actor-Session'] ?? null,
     idempotencyKey: trailers['Idempotency-Key'] ?? null,
     requestFingerprint: trailers['Request-Fingerprint'] ?? null,
+    targetBranch: trailers['Target-Branch'] ?? null,
   }
 }
 
@@ -220,16 +245,17 @@ export async function safeSwitchWorktree(cwd: string, oldHead: string, newHead: 
   if (result.code === 0) return { ok: true, detail: '' }
   return { ok: false, detail: (result.stderr || result.stdout.toString('utf8')).trim() || 'git read-tree failed' }
 }
-/** Count commits existing on HEAD but not on the remote tracking branch, or all commits when none is tracked. */
+/** Count commits on one local branch not on its remote tracking branch, or all commits when none is tracked. */
 export async function commitsAhead(cwd: string, branch: string, hasRemote: boolean, signal?: AbortSignal): Promise<number> {
   if (!hasRemote) return 0
+  const localRef = `refs/heads/${branch}`
   const tracking = `refs/remotes/origin/${branch}`
   const check = await runGit(['rev-parse', '--verify', '--quiet', tracking], { cwd, allowNonZero: true, ...(signal === undefined ? {} : { signal }) })
   if (check.code === 0) {
-    const count = await gitText(['rev-list', '--count', `${tracking}..HEAD`], { cwd, ...(signal === undefined ? {} : { signal }) })
+    const count = await gitText(['rev-list', '--count', `${tracking}..${localRef}`], { cwd, ...(signal === undefined ? {} : { signal }) })
     return Number(count) || 0
   }
-  const count = await gitText(['rev-list', '--count', 'HEAD'], { cwd, ...(signal === undefined ? {} : { signal }) })
+  const count = await gitText(['rev-list', '--count', localRef], { cwd, ...(signal === undefined ? {} : { signal }) })
   return Number(count) || 0
 }
 

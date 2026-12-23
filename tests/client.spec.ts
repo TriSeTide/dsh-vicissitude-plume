@@ -48,11 +48,11 @@ describe('vicissitudePlume client RPC adapter', () => {
     await api.loginCredential('cred_1', signal)
     await api.getSessionRepo('s1', signal)
     await api.setSessionRepo('s1', 'repo_1', signal)
-    await api.browse('repo_1', true, signal)
+    await api.browse({ repoId: 'repo_1', includeArchived: true }, signal)
     await api.search({ repoId: 'repo_1', query: 'x' }, signal)
     await api.read({ repoId: 'repo_1', ref: 'pg_1' }, signal)
     await api.history({ repoId: 'repo_1', pageId: 'pg_1' }, signal)
-    await api.lint('repo_1', signal)
+    await api.lint({ repoId: 'repo_1' }, signal)
     expect(calls.map(call => call.endpoint)).toEqual([
       ENDPOINTS.state, ENDPOINTS.addRepo, ENDPOINTS.updateRepo, ENDPOINTS.deleteRepo, ENDPOINTS.retrySync,
       ENDPOINTS.testConnection, ENDPOINTS.testRepo, ENDPOINTS.addCredential, ENDPOINTS.updateCredential,
@@ -96,9 +96,44 @@ describe('vicissitudePlume client RPC adapter', () => {
     await expect(api.state(new AbortController().signal)).rejects.toMatchObject({ code: 'vicissitudePlume/WIKI_REPO_UNAVAILABLE' })
   })
 
+  it('forwards branch on browse/search/read/history/lint and targeted retrySync, and keeps error details', async () => {
+    const { rpc, calls } = fakeRpc({ repoId: 'repo_1', branch: 'feature', head: 'head', availableBranches: ['feature', 'main'], pages: [] })
+    const api = createVicissitudePlumeApi(rpc)
+    const signal = new AbortController().signal
+    await api.browse({ repoId: 'repo_1', branch: 'feature', includeArchived: true }, signal)
+    await api.search({ repoId: 'repo_1', branch: 'feature', query: 'x' }, signal)
+    await api.read({ repoId: 'repo_1', branch: 'feature', ref: 'pg_1' }, signal)
+    await api.history({ repoId: 'repo_1', branch: 'feature', pageId: 'pg_1' }, signal)
+    await api.lint({ repoId: 'repo_1', branch: 'feature' }, signal)
+    await api.retrySync('repo_1', signal, 'feature')
+    expect(calls.map(call => call.payload)).toEqual([
+      { args: { input: { repoId: 'repo_1', branch: 'feature', includeArchived: true } } },
+      { args: { input: { repoId: 'repo_1', branch: 'feature', query: 'x' } } },
+      { args: { input: { repoId: 'repo_1', branch: 'feature', ref: 'pg_1' } } },
+      { args: { input: { repoId: 'repo_1', branch: 'feature', pageId: 'pg_1' } } },
+      { args: { input: { repoId: 'repo_1', branch: 'feature' } } },
+      { args: { repoId: 'repo_1', branch: 'feature' } },
+    ])
+
+    const detailed = createVicissitudePlumeApi({
+      call: async () => ({
+        ok: false as const,
+        error: {
+          code: 'vicissitudePlume/WIKI_BRANCH_NOT_FOUND', message: 'missing; available branches: main',
+          details: { availableBranches: ['main'] },
+        },
+      }),
+    })
+    const error = await detailed.browse({ repoId: 'repo_1', branch: 'missing' }, signal).catch(cause => cause) as { code: string; details: Record<string, unknown> }
+    expect(error.code).toBe('vicissitudePlume/WIKI_BRANCH_NOT_FOUND')
+    expect(error.details).toEqual({ availableBranches: ['main'] })
+  })
+
   it('normalizes malformed snapshots safely', () => {
     const snapshot = normalizeSnapshot({ repos: [{ repoId: 'r' }], extra: true })
     expect(snapshot.repos).toHaveLength(1)
+    expect(snapshot.repos[0]?.availableBranches).toEqual([])
+    expect(snapshot.repos[0]?.branchSync).toEqual({})
     expect(snapshot.credentials).toEqual([])
     const picker = normalizePicker({ sessionId: 's', repoId: null, repos: [] })
     expect(picker.repoId).toBeNull()
@@ -119,6 +154,18 @@ describe('client locale completeness and component smoke rendering', () => {
     expect(en.credentialUsername).toBe('Username')
     expect(zh.credentialUsername).not.toContain('可选')
     expect(zh.credentialUsernameHint).toContain('HTTPS 必填')
+    expect(zh.defaultBranch).toBe('默认分支')
+    expect(en.defaultBranch).toBe('Default branch')
+    expect(zh.browserBranch).toBe('查看分支')
+    expect(en.browserBranch).toBe('View branch')
+    expect(zh.branchHint).toContain('createBranch')
+    expect(en.branchHint).toContain('createBranch')
+    expect(zh.availableBranches).toBe('可用分支')
+    expect(en.availableBranches).toBe('Available branches')
+    expect(zh.branchSyncTitle).toBe('分支同步')
+    expect(en.branchSyncTitle).toBe('Branch sync')
+    expect(zh.statusSynced).toBe('已同步')
+    expect(en.statusSynced).toBe('Synced')
   })
 
   it('renders the picker, settings page and browser page without throwing on server render', () => {

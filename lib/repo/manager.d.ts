@@ -11,6 +11,8 @@ import { GitAskpass } from './git.ts';
 export declare function isRemoteLocation(location: string): boolean;
 /** Only genuine non-fast-forward / remote-ahead rejections count as divergence. */
 export declare function isDivergedPushFailure(stderr: string): boolean;
+/** Sync state of one branch: the default branch lives in the legacy `sync` field. */
+export declare function syncForBranch(record: Pick<RepositoryRecord, 'branch' | 'sync' | 'branchSync'>, branch: string): SyncState;
 export interface RepoManagerDeps {
     readonly stateDir: string;
     readonly store: StateStore;
@@ -52,13 +54,13 @@ export declare class RepoManager {
     markRecovery(repoId: string, message: string | null): Promise<void>;
     /** Remove repository configuration while keeping all files and bindings. */
     removeRepository(repoId: string): Promise<void>;
-    private setSync;
+    private setBranchSync;
     /** After a successful commit: mark pending, maybe auto-push, never throw for push failure. */
-    afterCommit(repoId: string, signal?: AbortSignal): Promise<SyncState>;
-    /** Push HEAD to the configured remote branch without force. Records state. */
-    pushNow(repoId: string, signal?: AbortSignal): Promise<SyncState>;
-    /** Retry a failed/pending push without touching remote history. */
-    retrySync(repoId: string): Promise<RepoView>;
+    afterCommit(repoId: string, branch: string, signal?: AbortSignal): Promise<SyncState>;
+    /** Push one local branch to its same-named remote branch without force. Records per-branch state. */
+    pushNow(repoId: string, branch?: string, signal?: AbortSignal): Promise<SyncState>;
+    /** Retry a failed/pending push for one branch (default branch by default) without touching remote history. */
+    retrySync(repoId: string, branch?: string): Promise<RepoView>;
     /** Test reachability of a remote (or validity of a local path) without changing state. */
     testConnection(input: {
         location: string;

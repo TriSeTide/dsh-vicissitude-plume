@@ -11,6 +11,10 @@ export interface RepoGitOptions extends Pick<GitRunOptions, 'env' | 'signal' | '
 export declare function headCommit(cwd: string, options?: Pick<RepoGitOptions, 'signal'>): Promise<string | undefined>;
 /** Current branch short name, or undefined for a detached HEAD / unborn branch. */
 export declare function currentBranch(cwd: string, options?: Pick<RepoGitOptions, 'signal'>): Promise<string | undefined>;
+/** Local branch names under refs/heads, sorted. Never includes a remote ref or a revision. */
+export declare function listLocalBranches(cwd: string, signal?: AbortSignal): Promise<string[]>;
+/** Resolve exactly refs/heads/<branch> to its commit, or undefined when that branch does not exist. */
+export declare function branchCommit(cwd: string, branch: string, signal?: AbortSignal): Promise<string | undefined>;
 /** Whether the working tree (including untracked non-ignored files) is clean. */
 export declare function worktreeStatus(cwd: string, signal?: AbortSignal): Promise<{
     clean: boolean;
@@ -43,6 +47,7 @@ export interface TrailerSet {
     readonly actorSession: string | null;
     readonly idempotencyKey: string | null;
     readonly requestFingerprint: string | null;
+    readonly targetBranch: string | null;
 }
 /** Parse the plugin's trailers from the last paragraph of a commit message. */
 export declare function parseTrailers(message: string): TrailerSet;
@@ -67,7 +72,7 @@ export declare function safeSwitchWorktree(cwd: string, oldHead: string, newHead
     ok: boolean;
     detail: string;
 }>;
-/** Count commits existing on HEAD but not on the remote tracking branch, or all commits when none is tracked. */
+/** Count commits on one local branch not on its remote tracking branch, or all commits when none is tracked. */
 export declare function commitsAhead(cwd: string, branch: string, hasRemote: boolean, signal?: AbortSignal): Promise<number>;
 /** Run a git command and report non-zero as a WikiError with a specific code. */
 export declare function gitOrThrow(args: readonly string[], options: RepoGitOptions, message?: string, code?: 'WIKI_GIT_FAILED' | 'WIKI_AUTH_FAILED'): Promise<string>;

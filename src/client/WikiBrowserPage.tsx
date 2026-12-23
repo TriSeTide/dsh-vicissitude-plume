@@ -124,11 +124,19 @@ function matchText(item: SearchItem): string {
 export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
   const [snapshot, setSnapshot] = useState<HostSnapshot>()
   const [repoId, setRepoId] = useState('')
+  const [branch, setBranch] = useState('')
+  const repoIdRef = useRef('')
+  repoIdRef.current = repoId
+  const branchRef = useRef('')
+  branchRef.current = branch
+  const branchTouched = useRef(false)
+  const activeBranch = branch !== '' ? branch : (snapshot?.repos.find(repo => repo.repoId === repoId)?.branch ?? '')
   const [query, setQuery] = useState('')
   const [includeArchived, setIncludeArchived] = useState(false)
   const includeArchivedRef = useRef(includeArchived)
   includeArchivedRef.current = includeArchived
   const [pages, setPages] = useState<readonly PageSummary[]>([])
+  const [targetHead, setTargetHead] = useState<string>()
   const [results, setResults] = useState<readonly SearchItem[]>()
   const [indexNote, setIndexNote] = useState<'fresh' | 'rebuilt'>()
   const [selectedPageId, setSelectedPageId] = useState<string>()
@@ -159,10 +167,26 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
       if (!mounted.current || signal?.aborted) return
       setSnapshot(next)
       setFailure(current => current?.kind === 'repos' ? undefined : current)
-      setRepoId(current => {
-        if (current !== '' && next.repos.some(repo => repo.repoId === current)) return current
-        return next.repos.find(repo => repo.ready)?.repoId ?? next.repos[0]?.repoId ?? ''
-      })
+      const current = repoIdRef.current
+      const chosen = current !== '' && next.repos.some(repo => repo.repoId === current)
+        ? current
+        : next.repos.find(repo => repo.ready)?.repoId ?? next.repos[0]?.repoId ?? ''
+      const chosenRepo = next.repos.find(repo => repo.repoId === chosen)
+      setRepoId(chosen)
+      const defaultBranch = chosenRepo?.branch ?? ''
+      if (chosen !== current) {
+        branchTouched.current = false
+        setBranch(defaultBranch)
+      } else if (branchTouched.current) {
+        const previous = branchRef.current
+        const available = chosenRepo?.availableBranches ?? []
+        if (previous === '' || (available.length > 0 && !available.includes(previous))) {
+          branchTouched.current = false
+          setBranch(defaultBranch)
+        }
+      } else {
+        setBranch(defaultBranch)
+      }
     } catch (cause: unknown) {
       if (!mounted.current || signal?.aborted) return
       setFailure({ kind: 'repos', message: messageOf(cause) })
@@ -189,9 +213,9 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
   }, [loadRepos])
 
   const runList = useCallback(async (
-    kind: 'browse' | 'search', targetRepo: string, archived: boolean, searchQuery: string,
+    kind: 'browse' | 'search', targetRepo: string, targetBranch: string, archived: boolean, searchQuery: string,
   ): Promise<void> => {
-    if (targetRepo === '') return
+    if (targetRepo === '' || targetBranch === '') return
     listAbort.current?.abort()
     const controller = new AbortController()
     listAbort.current = controller
@@ -200,15 +224,17 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
     setFailure(current => current?.kind === 'list' ? undefined : current)
     try {
       if (kind === 'search') {
-        const response = await api.search({ repoId: targetRepo, query: searchQuery, includeArchived: archived }, controller.signal)
+        const response = await api.search({ repoId: targetRepo, branch: targetBranch, query: searchQuery, includeArchived: archived }, controller.signal)
         if (controller.signal.aborted || seq !== listSeq.current) return
         setResults(response.items)
         setIndexNote(response.index.status)
+        setTargetHead(response.head)
       } else {
-        const response = await api.browse(targetRepo, archived, controller.signal)
+        const response = await api.browse({ repoId: targetRepo, branch: targetBranch, includeArchived: archived }, controller.signal)
         if (controller.signal.aborted || seq !== listSeq.current) return
         setPages(response.pages)
         setResults(undefined)
+        setTargetHead(response.head)
       }
     } catch (cause: unknown) {
       if (controller.signal.aborted || seq !== listSeq.current) return
@@ -228,6 +254,7 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
     historySeq.current += 1
     lintSeq.current += 1
     setPages([])
+    setTargetHead(undefined)
     setResults(undefined)
     setIndexNote(undefined)
     setQuery('')
@@ -243,47 +270,57 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
     setLintBusy(false)
     setFailure(undefined)
     lastSourceId.current = undefined
-    if (repoId !== '') void runList('browse', repoId, includeArchivedRef.current, '')
-  }, [repoId, runList])
+    if (repoId !== '' && activeBranch !== '') void runList('browse', repoId, activeBranch, includeArchivedRef.current, '')
+  }, [repoId, activeBranch, runList])
 
   const changeRepo = (next: string): void => {
     if (next === repoId) return
+    const repo = (snapshot?.repos ?? []).find(candidate => candidate.repoId === next)
+    branchTouched.current = false
     setRepoId(next)
+    setBranch(repo?.branch ?? '')
+  }
+
+  const changeBranch = (next: string): void => {
+    if (next === '' || next === activeBranch) return
+    branchTouched.current = true
+    setBranch(next)
   }
 
   const submitSearch = (): void => {
-    if (repoId === '') return
+    if (repoId === '' || activeBranch === '') return
     const trimmed = query.trim()
     if (trimmed === '') {
       setQuery('')
       setResults(undefined)
       setIndexNote(undefined)
-      void runList('browse', repoId, includeArchived, '')
+      void runList('browse', repoId, activeBranch, includeArchived, '')
       return
     }
-    void runList('search', repoId, includeArchived, trimmed)
+    void runList('search', repoId, activeBranch, includeArchived, trimmed)
   }
 
   const changeArchived = (next: boolean): void => {
     setIncludeArchived(next)
     includeArchivedRef.current = next
-    if (repoId === '') return
-    if (results !== undefined && query.trim() !== '') void runList('search', repoId, next, query.trim())
+    if (repoId === '' || activeBranch === '') return
+    if (results !== undefined && query.trim() !== '') void runList('search', repoId, activeBranch, next, query.trim())
     else {
       setResults(undefined)
-      void runList('browse', repoId, next, '')
+      void runList('browse', repoId, activeBranch, next, '')
     }
   }
 
   const refreshCurrentList = (): void => {
-    if (repoId === '') return
-    if (results !== undefined && query.trim() !== '') void runList('search', repoId, includeArchived, query.trim())
-    else void runList('browse', repoId, includeArchived, '')
+    if (repoId === '' || activeBranch === '') return
+    if (results !== undefined && query.trim() !== '') void runList('search', repoId, activeBranch, includeArchived, query.trim())
+    else void runList('browse', repoId, activeBranch, includeArchived, '')
   }
 
   const openPage = async (targetRef: string, revision?: string, appendOffset?: number): Promise<void> => {
-    if (repoId === '') return
+    if (repoId === '' || activeBranch === '') return
     const targetRepo = repoId
+    const targetBranch = activeBranch
     const appending = appendOffset !== undefined
     const seq = ++readSeq.current
     readAbort.current?.abort()
@@ -308,6 +345,7 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
     try {
       const result = await api.read({
         repoId: targetRepo,
+        branch: targetBranch,
         ref: targetRef,
         ...(revision === undefined ? {} : { revision }),
         ...(appendOffset === undefined ? {} : { offset: appendOffset }),
@@ -337,8 +375,9 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
   }
 
   const openSource = async (sourceId: string): Promise<void> => {
-    if (repoId === '') return
+    if (repoId === '' || activeBranch === '') return
     const targetRepo = repoId
+    const targetBranch = activeBranch
     lastSourceId.current = sourceId
     const seq = ++readSeq.current
     readAbort.current?.abort()
@@ -347,7 +386,7 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
     setPageBusy('source')
     setFailure(current => current?.kind === 'source' ? undefined : current)
     try {
-      const result = await api.read({ repoId: targetRepo, ref: sourceId }, controller.signal)
+      const result = await api.read({ repoId: targetRepo, branch: targetBranch, ref: sourceId }, controller.signal)
       if (controller.signal.aborted || seq !== readSeq.current) return
       if (result.kind === 'source') {
         setSourceRead(result)
@@ -369,7 +408,7 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
   }
 
   const loadHistory = async (append = false): Promise<void> => {
-    if (repoId === '' || selectedPageId === undefined) return
+    if (repoId === '' || activeBranch === '' || selectedPageId === undefined) return
     if (append && history === undefined) return
     historyAbort.current?.abort()
     const controller = new AbortController()
@@ -379,7 +418,7 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
     setFailure(current => current?.kind === 'history' ? undefined : current)
     try {
       const offset = append ? historyOffset : 0
-      const result = await api.history({ repoId, pageId: selectedPageId, limit: 20, offset }, controller.signal)
+      const result = await api.history({ repoId, branch: activeBranch, pageId: selectedPageId, limit: 20, offset }, controller.signal)
       if (controller.signal.aborted || seq !== historySeq.current) return
       if (append && history !== undefined) {
         setHistory({ ...result, versions: [...history.versions, ...result.versions] })
@@ -396,7 +435,7 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
   }
 
   const runLint = async (): Promise<void> => {
-    if (repoId === '') return
+    if (repoId === '' || activeBranch === '') return
     lintAbort.current?.abort()
     const controller = new AbortController()
     lintAbort.current = controller
@@ -404,7 +443,7 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
     setLintBusy(true)
     setFailure(current => current?.kind === 'lint' ? undefined : current)
     try {
-      const result = await api.lint(repoId, controller.signal)
+      const result = await api.lint({ repoId, branch: activeBranch }, controller.signal)
       if (controller.signal.aborted || seq !== lintSeq.current) return
       setLint(result)
     } catch (cause: unknown) {
@@ -420,8 +459,8 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
     switch (failure.kind) {
       case 'repos': void loadRepos(); break
       case 'list':
-        if (results !== undefined && query.trim() !== '') void runList('search', repoId, includeArchived, query.trim())
-        else void runList('browse', repoId, includeArchived, '')
+        if (results !== undefined && query.trim() !== '') void runList('search', repoId, activeBranch, includeArchived, query.trim())
+        else void runList('browse', repoId, activeBranch, includeArchived, '')
         break
       case 'page':
         if (selectedPageId !== undefined) void openPage(selectedPageId)
@@ -446,6 +485,12 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
   const repoStatusSuffix = (status: RepoView['status']): string =>
     status === 'ready' ? '' : ' · ' + t(REPO_STATUS_KEYS[status])
   const showRepoPicker = snapshot !== undefined && repoNames.length > 0
+  const knownBranches = selectedRepo?.availableBranches ?? []
+  const branchOptions = selectedRepo === undefined ? [] : [
+    selectedRepo.branch,
+    ...knownBranches.filter(name => name !== selectedRepo.branch),
+    ...(activeBranch !== '' && activeBranch !== selectedRepo.branch && !knownBranches.includes(activeBranch) ? [activeBranch] : []),
+  ]
 
   return (
     <div style={styles.page} className="vicissitude-plume-browser-page">
@@ -458,20 +503,37 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
               <p style={styles.subtitle}>{t('browserSubtitle')}</p>
             </div>
             {showRepoPicker ? (
-              <label style={styles.repoSelectLabel}>
-                <span style={styles.repoSelectCaption}>{t('browserRepo')}</span>
-                <select
-                  aria-label={t('browserRepo')}
-                  style={styles.select}
-                  value={repoId}
-                  onChange={event => { changeRepo(event.target.value) }}
-                >
-                  <option value="">{t('noRepo')}</option>
-                  {repoNames.map(repo => (
-                    <option key={repo.repoId} value={repo.repoId}>{repo.name}{repoStatusSuffix(repo.status)}</option>
-                  ))}
-                </select>
-              </label>
+              <>
+                <label style={styles.repoSelectLabel}>
+                  <span style={styles.repoSelectCaption}>{t('browserRepo')}</span>
+                  <select
+                    aria-label={t('browserRepo')}
+                    style={styles.select}
+                    value={repoId}
+                    onChange={event => { changeRepo(event.target.value) }}
+                  >
+                    <option value="">{t('noRepo')}</option>
+                    {repoNames.map(repo => (
+                      <option key={repo.repoId} value={repo.repoId}>{repo.name}{repoStatusSuffix(repo.status)}</option>
+                    ))}
+                  </select>
+                </label>
+                {selectedRepo === undefined ? null : (
+                  <label style={styles.repoSelectLabel}>
+                    <span style={styles.repoSelectCaption}>{t('browserBranch')}</span>
+                    <select
+                      aria-label={t('browserBranch')}
+                      style={styles.select}
+                      value={activeBranch}
+                      onChange={event => { changeBranch(event.target.value) }}
+                    >
+                      {branchOptions.map(name => (
+                        <option key={name} value={name}>{name}{name === selectedRepo.branch ? ' (' + t('defaultBranch') + ')' : ''}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </>
             ) : null}
           </header>
 
@@ -497,9 +559,15 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
             <>
               {selectedRepo === undefined ? null : (
                 <div style={styles.repoMeta}>
-                  <span style={styles.chip}>{t('branch')}: {selectedRepo.currentBranch ?? selectedRepo.branch}</span>
-                  {selectedRepo.head === null ? null : (
-                    <span style={{ ...styles.chip, ...styles.mono }} title={selectedRepo.head}>HEAD: {selectedRepo.head.slice(0, 12)}</span>
+                  <span style={styles.chip}>{t('defaultBranch')}: {selectedRepo.branch}</span>
+                  {selectedRepo.currentBranch === null ? null : (
+                    <span style={styles.chip}>{t('currentBranch')}: {selectedRepo.currentBranch}</span>
+                  )}
+                  <span style={styles.chip}>{t('browserBranch')}: {activeBranch}</span>
+                  {targetHead === undefined ? (
+                    listBusy === undefined ? null : <span style={styles.chip}>{t('loading')}</span>
+                  ) : (
+                    <span style={{ ...styles.chip, ...styles.mono }} title={targetHead}>HEAD: {targetHead.slice(0, 12)}</span>
                   )}
                   {selectedRepo.status === 'ready' ? null : <span style={styles.chip}>{t(REPO_STATUS_KEYS[selectedRepo.status])}</span>}
                   <span style={styles.chip}>{t('cacheInfo')}: {indexNote === undefined ? t('cacheUnchecked') : indexNote === 'rebuilt' ? t('cacheRebuilt') : t('cacheFresh')}</span>

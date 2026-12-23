@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import type { BrowseResult, CredentialLoginResult, CredentialView, HostSnapshot, PageRead, PageSummary, RepoView, SearchItem, SearchResponse, VicissitudePlumeApi } from '../src/client/api.ts'
+import type { BrowseResult, CredentialLoginResult, CredentialView, HostSnapshot, LintResult, PageRead, PageSummary, RepoView, SearchItem, SearchResponse, VicissitudePlumeApi } from '../src/client/api.ts'
 import { VicissitudePlumeRemoteError } from '../src/client/api.ts'
 import { en, zh } from '../src/client/locales.ts'
 import { SettingsPage } from '../src/client/SettingsPage.tsx'
@@ -224,6 +224,7 @@ const existingRepo: RepoView = {
   branch: 'main', credentialRef: null, autoPush: true, formatVersion: 1,
   createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', recovery: null,
   sync: { state: 'idle', lastError: null, lastErrorCode: null, lastAttemptAt: null, commitsAhead: 0 },
+  branchSync: {}, availableBranches: ['main'],
   locationDisplay: '/wiki', initialized: true, currentBranch: 'main',
   head: '0123456789012345678901234567890123456789', dirty: false, ready: true,
   status: 'ready', lastError: null, commitsAhead: 0,
@@ -342,9 +343,9 @@ function pageSummary(pageId: string, title: string): PageSummary {
   return { pageId, title, path: 'wiki/' + pageId + '.md', kind: 'topic', status: 'active', revision: 'c'.repeat(40), aliases: [], sources: [] }
 }
 
-function pageReadOf(page: PageSummary, body: string): PageRead {
+function pageReadOf(page: PageSummary, body: string, branch = 'main'): PageRead {
   return {
-    kind: 'page', pageId: page.pageId, title: page.title, path: page.path, pageKind: page.kind,
+    kind: 'page', branch, pageId: page.pageId, title: page.title, path: page.path, pageKind: page.kind,
     status: page.status, aliases: page.aliases, revision: page.revision, currentRevision: page.revision,
     isCurrent: true, body, offset: 0, totalChars: body.length, truncated: false, nextOffset: null,
     links: [], backlinks: [], invalidLinks: [], sources: [],
@@ -413,11 +414,12 @@ describe('Wiki browser main panel', () => {
     const readCalls: string[] = []
     const api = stubApi({
       state: async () => ({ ...emptySnapshot, repos: [existingRepo] }),
-      browse: async (repoId, archived) => {
+      browse: async (input) => {
         browseCalls += 1
-        expect(repoId).toBe(existingRepo.repoId)
-        expect(archived).toBe(false)
-        return { repoId, head: existingRepo.head ?? '', pages: [pageOne, pageTwo] }
+        expect(input.repoId).toBe(existingRepo.repoId)
+        expect(input.includeArchived).toBe(false)
+        expect(input.branch).toBe('main')
+        return { repoId: input.repoId, branch: input.branch ?? 'main', head: existingRepo.head ?? '', availableBranches: ['main'], pages: [pageOne, pageTwo] }
       },
       read: async (input) => {
         readCalls.push(input.ref)
@@ -453,7 +455,7 @@ describe('Wiki browser main panel', () => {
     const newPageB = pageSummary('pg_new_b', 'New Page B')
     const api = stubApi({
       state: async () => ({ ...emptySnapshot, repos: [existingRepo, secondRepo] }),
-      browse: (repoId) => repoId === existingRepo.repoId ? oldBrowse.promise : newBrowse.promise,
+      browse: (input) => input.repoId === existingRepo.repoId ? oldBrowse.promise : newBrowse.promise,
       read: (input) => input.ref === newPageA.pageId ? oldPageRead.promise : newPageRead.promise,
     })
     const container = await mount(createElement(WikiBrowserPage, { api, t: tOf(zh) } as never))
@@ -462,9 +464,9 @@ describe('Wiki browser main panel', () => {
     await selectValue(container.querySelector('select')!, secondRepo.repoId)
     await waitFor(() => container.querySelector<HTMLSelectElement>('select')?.value === secondRepo.repoId)
 
-    await act(async () => { oldBrowse.resolve({ repoId: existingRepo.repoId, head: 'old', pages: [oldPage] }); await oldBrowse.promise })
+    await act(async () => { oldBrowse.resolve({ repoId: existingRepo.repoId, branch: 'main', head: 'old', availableBranches: ['main'], pages: [oldPage] }); await oldBrowse.promise })
     expect(container.textContent).not.toContain(oldPage.title)
-    await act(async () => { newBrowse.resolve({ repoId: secondRepo.repoId, head: 'new', pages: [newPageA, newPageB] }); await newBrowse.promise })
+    await act(async () => { newBrowse.resolve({ repoId: secondRepo.repoId, branch: 'main', head: 'new', availableBranches: ['main'], pages: [newPageA, newPageB] }); await newBrowse.promise })
     await waitFor(() => container.textContent?.includes(newPageA.title) ?? false)
     expect(container.textContent).not.toContain(oldPage.title)
 
@@ -483,13 +485,13 @@ describe('Wiki browser main panel', () => {
     const searchCalls: { query: string; includeArchived: boolean | undefined }[] = []
     const api = stubApi({
       state: async () => ({ ...emptySnapshot, repos: [existingRepo] }),
-      browse: async (repoId, archived) => {
-        browseCalls.push(archived)
-        return { repoId, head: existingRepo.head ?? '', pages: [pageOne] }
+      browse: async (input) => {
+        browseCalls.push(input.includeArchived === true)
+        return { repoId: input.repoId, branch: input.branch ?? 'main', head: existingRepo.head ?? '', availableBranches: ['main'], pages: [pageOne] }
       },
       search: async (input): Promise<SearchResponse> => {
         searchCalls.push({ query: input.query, includeArchived: input.includeArchived })
-        return { repoId: input.repoId, head: existingRepo.head ?? '', query: input.query, items: [searchItem], total: 1, index: { status: 'fresh' } }
+        return { repoId: input.repoId, branch: input.branch ?? 'main', head: existingRepo.head ?? '', query: input.query, items: [searchItem], total: 1, index: { status: 'fresh' } }
       },
     })
     const container = await mount(createElement(WikiBrowserPage, { api, t: tOf(zh) } as never))
@@ -515,6 +517,306 @@ describe('Wiki browser main panel', () => {
     await waitFor(() => browseCalls.length === 2)
     expect(browseCalls).toEqual([false, true])
     await waitFor(() => container.textContent?.includes(pageOne.title) ?? false)
+  })
+})
+
+describe('Wiki browser branch selector', () => {
+  const branchRepo: RepoView = { ...existingRepo, availableBranches: ['feature', 'main', 'other'] }
+
+  function branchPage(id: string, title: string): PageSummary {
+    return { ...pageSummary(id, title), path: 'wiki/' + id + '.md' }
+  }
+
+  function lintResultOf(branch: string): LintResult {
+    return {
+      repoId: branchRepo.repoId, branch, head: branchRepo.head ?? '', availableBranches: branchRepo.availableBranches as string[],
+      ok: true, issues: [], advisory: [], counts: {}, index: null, pageCount: 1, sourceCount: 0,
+    }
+  }
+
+  it('defaults to the repository default branch, lists all branches, and sends branch on browse/search/read/history/lint', async () => {
+    const browseInputs: { repoId: string; branch?: string | undefined; includeArchived?: boolean | undefined }[] = []
+    const readInputs: { repoId: string; branch?: string | undefined; ref: string }[] = []
+    const historyInputs: { repoId: string; branch?: string | undefined; pageId: string }[] = []
+    const lintInputs: { repoId: string; branch?: string | undefined }[] = []
+    const searchInputs: { repoId: string; branch?: string | undefined; query: string }[] = []
+    const featurePage = branchPage('pg_feature', 'Feature Page')
+    const api = stubApi({
+      state: async () => ({ ...emptySnapshot, repos: [branchRepo] }),
+      browse: async (input) => {
+        browseInputs.push({ repoId: input.repoId, branch: input.branch, includeArchived: input.includeArchived })
+        return {
+          repoId: input.repoId, branch: input.branch ?? 'main', head: branchRepo.head ?? '', availableBranches: ['feature', 'main', 'other'],
+          pages: input.branch === 'feature' ? [featurePage] : [pageOne, pageTwo],
+        }
+      },
+      search: async (input): Promise<SearchResponse> => {
+        searchInputs.push({ repoId: input.repoId, branch: input.branch, query: input.query })
+        return { repoId: input.repoId, branch: input.branch ?? 'main', head: branchRepo.head ?? '', query: input.query, items: [searchItem], total: 1, index: { status: 'fresh' } }
+      },
+      read: async (input) => {
+        readInputs.push({ repoId: input.repoId, branch: input.branch, ref: input.ref })
+        return input.ref === featurePage.pageId
+          ? pageReadOf(featurePage, 'FEATURE PAGE BODY', input.branch ?? 'main')
+          : pageReadOf(pageOne, 'MAIN PAGE BODY', input.branch ?? 'main')
+      },
+      history: async (input) => {
+        historyInputs.push({ repoId: input.repoId, branch: input.branch, pageId: input.pageId })
+        return { repoId: input.repoId, branch: input.branch ?? 'main', pageId: input.pageId, path: 'wiki/p.md', versions: [], total: 0, offset: 0, limit: 20, hasMore: false }
+      },
+      lint: async (input) => {
+        lintInputs.push({ repoId: input.repoId, branch: input.branch })
+        return lintResultOf(input.branch ?? 'main')
+      },
+    })
+    const container = await mount(createElement(WikiBrowserPage, { api, t: tOf(zh) } as never))
+    await waitFor(() => container.textContent?.includes(pageOne.title) ?? false)
+
+    const repoSelect = container.querySelector<HTMLSelectElement>('select[aria-label="Wiki 仓库"]')!
+    const branchSelect = container.querySelector<HTMLSelectElement>('select[aria-label="查看分支"]')!
+    expect(repoSelect.value).toBe(branchRepo.repoId)
+    expect(branchSelect).not.toBeNull()
+    expect(branchSelect.value).toBe('main')
+    const optionValues = Array.from(branchSelect.options).map(option => option.value)
+    expect(optionValues).toEqual(['main', 'feature', 'other'])
+    expect(Array.from(branchSelect.options).find(option => option.value === 'main')?.textContent).toContain(zh.defaultBranch)
+    expect(browseInputs[0]).toEqual({ repoId: branchRepo.repoId, branch: 'main', includeArchived: false })
+
+    await click(Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes(pageOne.title))!)
+    await waitFor(() => container.textContent?.includes('MAIN PAGE BODY') ?? false)
+    expect(readInputs[0]?.branch).toBe('main')
+    await click(buttonsNamed(container, zh.viewHistory)[0]!)
+    await waitFor(() => historyInputs.length === 1)
+    expect(historyInputs[0]?.branch).toBe('main')
+    await click(buttonsNamed(container, zh.runLint)[0]!)
+    await waitFor(() => lintInputs.length === 1)
+    expect(lintInputs[0]).toEqual({ repoId: branchRepo.repoId, branch: 'main' })
+
+    await selectValue(branchSelect, 'feature')
+    await waitFor(() => container.textContent?.includes(featurePage.title) ?? false)
+    expect(branchSelect.value).toBe('feature')
+    expect(container.textContent).not.toContain('MAIN PAGE BODY')
+    expect(browseInputs.some(input => input.branch === 'feature')).toBe(true)
+
+    await click(Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes(featurePage.title))!)
+    await waitFor(() => container.textContent?.includes('FEATURE PAGE BODY') ?? false)
+    expect(readInputs.at(-1)?.branch).toBe('feature')
+    await click(buttonsNamed(container, zh.viewHistory)[0]!)
+    await waitFor(() => historyInputs.length === 2)
+    expect(historyInputs.at(-1)?.branch).toBe('feature')
+    await click(buttonsNamed(container, zh.runLint)[0]!)
+    await waitFor(() => lintInputs.length === 2)
+    expect(lintInputs.at(-1)).toEqual({ repoId: branchRepo.repoId, branch: 'feature' })
+
+    const searchInput = container.querySelector<HTMLInputElement>('input[type="search"]')!
+    await typeInto(searchInput, 'memory')
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    await waitFor(() => searchInputs.length === 1)
+    expect(searchInputs[0]).toEqual({ repoId: branchRepo.repoId, branch: 'feature', query: 'memory' })
+    await waitFor(() => container.textContent?.includes(searchItem.title) ?? false)
+  })
+
+  it('clears old results/pages on branch switch and ignores stale branch responses', async () => {
+    const featureBrowse = deferred<BrowseResult>()
+    const otherBrowse = deferred<BrowseResult>()
+    const mainRead = deferred<PageRead>()
+    const featurePage = branchPage('pg_feature', 'Feature Page')
+    const otherPage = branchPage('pg_other', 'Other Page')
+    const browseBranches: (string | undefined)[] = []
+    const api = stubApi({
+      state: async () => ({ ...emptySnapshot, repos: [branchRepo] }),
+      browse: (input) => {
+        browseBranches.push(input.branch)
+        if (input.branch === 'main') {
+          return Promise.resolve({ repoId: input.repoId, branch: 'main', head: branchRepo.head ?? '', availableBranches: ['feature', 'main', 'other'], pages: [pageOne] })
+        }
+        return input.branch === 'feature' ? featureBrowse.promise : otherBrowse.promise
+      },
+      search: async (input): Promise<SearchResponse> => ({
+        repoId: input.repoId, branch: input.branch ?? 'main', head: branchRepo.head ?? '', query: input.query,
+        items: [searchItem], total: 1, index: { status: 'fresh' },
+      }),
+      read: () => mainRead.promise,
+      lint: async (input) => lintResultOf(input.branch ?? 'main'),
+    })
+    const container = await mount(createElement(WikiBrowserPage, { api, t: tOf(zh) } as never))
+    await waitFor(() => container.textContent?.includes(pageOne.title) ?? false)
+    const branchSelect = container.querySelector<HTMLSelectElement>('select[aria-label="查看分支"]')!
+
+    await click(Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes(pageOne.title))!)
+    await waitFor(() => container.textContent?.includes(zh.loadingPage) ?? false)
+    const searchInput = container.querySelector<HTMLInputElement>('input[type="search"]')!
+    await typeInto(searchInput, 'memory')
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    await waitFor(() => container.textContent?.includes(searchItem.title) ?? false)
+
+    await selectValue(branchSelect, 'feature')
+    expect(container.textContent).not.toContain(searchItem.title)
+    expect(container.textContent).not.toContain(pageOne.title)
+    await waitFor(() => browseBranches.includes('feature'))
+    await selectValue(branchSelect, 'other')
+    await waitFor(() => browseBranches.includes('other'))
+
+    await act(async () => { mainRead.resolve(pageReadOf(pageOne, 'STALE BRANCH BODY', 'main')); await mainRead.promise })
+    expect(container.textContent).not.toContain('STALE BRANCH BODY')
+    await act(async () => {
+      featureBrowse.resolve({ repoId: branchRepo.repoId, branch: 'feature', head: branchRepo.head ?? '', availableBranches: ['feature', 'main', 'other'], pages: [featurePage] })
+      await featureBrowse.promise
+    })
+    expect(container.textContent).not.toContain(featurePage.title)
+    await act(async () => {
+      otherBrowse.resolve({ repoId: branchRepo.repoId, branch: 'other', head: branchRepo.head ?? '', availableBranches: ['feature', 'main', 'other'], pages: [otherPage] })
+      await otherBrowse.promise
+    })
+    await waitFor(() => container.textContent?.includes(otherPage.title) ?? false)
+    expect(container.textContent).not.toContain(featurePage.title)
+    expect(branchSelect.value).toBe('other')
+  })
+
+  it('follows a changed default branch until the user explicitly selects one', async () => {
+    let repo: RepoView = { ...branchRepo, branch: 'main', availableBranches: ['feature', 'main'] }
+    let stateCalls = 0
+    const browseBranches: (string | undefined)[] = []
+    const featurePage = branchPage('pg_feature', 'Feature Page')
+    const api = stubApi({
+      state: async () => {
+        stateCalls += 1
+        return { ...emptySnapshot, repos: [repo] }
+      },
+      browse: async (input) => {
+        browseBranches.push(input.branch)
+        return {
+          repoId: input.repoId, branch: input.branch ?? 'main', head: repo.head ?? '', availableBranches: repo.availableBranches as string[],
+          pages: input.branch === 'main' ? [pageOne] : [featurePage],
+        }
+      },
+    })
+    const container = await mount(createElement(WikiBrowserPage, { api, t: tOf(zh) } as never))
+    await waitFor(() => container.textContent?.includes(pageOne.title) ?? false)
+    const branchSelect = (): HTMLSelectElement => container.querySelector<HTMLSelectElement>('select[aria-label="查看分支"]')!
+    expect(branchSelect().value).toBe('main')
+
+    // No explicit user selection yet: a default-branch change must move the
+    // active branch and reload pages for the new default.
+    repo = { ...repo, branch: 'feature' }
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      await new Promise(resolve => setTimeout(resolve, 10))
+    })
+    await waitFor(() => branchSelect().value === 'feature')
+    await waitFor(() => container.textContent?.includes(featurePage.title) ?? false)
+    expect(browseBranches.at(-1)).toBe('feature')
+    expect(container.textContent).not.toContain(pageOne.title)
+
+    // An explicit selection is kept while that branch remains available, even
+    // if the configured default changes again.
+    await selectValue(branchSelect(), 'main')
+    await waitFor(() => branchSelect().value === 'main')
+    await waitFor(() => container.textContent?.includes(pageOne.title) ?? false)
+    repo = { ...repo, branch: 'other', availableBranches: ['feature', 'main', 'other'] }
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      await new Promise(resolve => setTimeout(resolve, 10))
+    })
+    await waitFor(() => Array.from(branchSelect().options).some(option => option.value === 'other'))
+    expect(branchSelect().value).toBe('main')
+    expect(container.textContent).toContain(pageOne.title)
+    expect(stateCalls).toBeGreaterThanOrEqual(3)
+  })
+
+  it('never falls back to the old worktree HEAD after a branch switch; it shows only targetHead or a loading placeholder', async () => {
+    const featureBrowse = deferred<BrowseResult>()
+    const mainHead = '1'.repeat(40)
+    const featureHead = 'f'.repeat(40)
+    const repo: RepoView = { ...branchRepo, head: mainHead, availableBranches: ['feature', 'main'] }
+    const api = stubApi({
+      state: async () => ({ ...emptySnapshot, repos: [repo] }),
+      browse: (input) => input.branch === 'main'
+        ? Promise.resolve({ repoId: input.repoId, branch: 'main', head: mainHead, availableBranches: ['feature', 'main'], pages: [pageOne] })
+        : featureBrowse.promise,
+    })
+    const container = await mount(createElement(WikiBrowserPage, { api, t: tOf(zh) } as never))
+    await waitFor(() => container.textContent?.includes(pageOne.title) ?? false)
+    expect(container.textContent).toContain('HEAD: ' + mainHead.slice(0, 12))
+    const branchSelect = container.querySelector<HTMLSelectElement>('select[aria-label="查看分支"]')!
+    await selectValue(branchSelect, 'feature')
+    await waitFor(() => container.textContent?.includes(zh.loading) ?? false)
+    expect(container.textContent).not.toContain('HEAD: ' + mainHead.slice(0, 12))
+    await act(async () => {
+      featureBrowse.resolve({ repoId: repo.repoId, branch: 'feature', head: featureHead, availableBranches: ['feature', 'main'], pages: [pageOne] })
+      await featureBrowse.promise
+    })
+    await waitFor(() => container.textContent?.includes('HEAD: ' + featureHead.slice(0, 12)) ?? false)
+    expect(container.textContent).not.toContain('HEAD: ' + mainHead.slice(0, 12))
+  })
+})
+
+describe('settings per-branch sync controls', () => {
+  it('shows available branches and per-branch sync states/errors, and retries a specific branch while preserving default retry', async () => {
+    const pendingSync = { state: 'pending' as const, lastError: 'push failed for feature', lastErrorCode: 'WIKI_GIT_FAILED', lastAttemptAt: '2026-01-01T00:00:00.000Z', commitsAhead: 2 }
+    const divergedSync = { state: 'diverged' as const, lastError: 'remote side diverged', lastErrorCode: 'WIKI_REMOTE_DIVERGED', lastAttemptAt: '2026-01-01T00:00:00.000Z', commitsAhead: 1 }
+    const syncedSync = { state: 'synced' as const, lastError: null, lastErrorCode: null, lastAttemptAt: '2026-01-01T00:00:00.000Z', commitsAhead: 0 }
+    const defaultPending = { state: 'pending' as const, lastError: 'default push pending', lastErrorCode: 'WIKI_GIT_FAILED', lastAttemptAt: '2026-01-01T00:00:00.000Z', commitsAhead: 1 }
+    const baseRepo: RepoView = {
+      ...existingRepo,
+      status: 'sync-pending',
+      commitsAhead: 1,
+      sync: defaultPending,
+      availableBranches: ['archive', 'feature', 'main', 'side'],
+      branchSync: { archive: syncedSync, feature: pendingSync, side: divergedSync },
+    }
+    const retries: { repoId: string; branch: string | undefined }[] = []
+    const updatedRepo: RepoView = {
+      ...baseRepo,
+      branchSync: { archive: syncedSync, feature: syncedSync, side: divergedSync },
+    }
+    let snapshot: HostSnapshot = { ...emptySnapshot, repos: [baseRepo] }
+    const api = stubApi({
+      state: async () => snapshot,
+      retrySync: async (repoId, _signal, branch) => {
+        retries.push({ repoId, branch })
+        if (branch === 'feature') snapshot = { ...emptySnapshot, repos: [updatedRepo] }
+        return snapshot
+      },
+    })
+    const container = await renderSettings(api)
+    await waitFor(() => container.textContent?.includes(existingRepo.name) ?? false)
+
+    expect(container.textContent).toContain(zh.availableBranches)
+    expect(container.textContent).toContain('archive, feature, main, side')
+    expect(container.textContent).toContain(zh.branchSyncTitle)
+    expect(container.textContent).toContain('push failed for feature')
+    expect(container.textContent).toContain('WIKI_GIT_FAILED')
+    expect(container.textContent).toContain('remote side diverged')
+    expect(container.textContent).toContain(zh.statusDiverged)
+    const featureRow = container.querySelector('[data-branch="feature"]')!
+    expect(featureRow.textContent).toContain(zh.statusSyncPending)
+    expect(featureRow.textContent).toContain(zh.commitsAhead + ': 2')
+    const archiveRow = container.querySelector('[data-branch="archive"]')!
+    expect(archiveRow.textContent).toContain(zh.statusSynced)
+    expect(archiveRow.querySelector('button')).toBeNull()
+
+    const featureRetry = container.querySelector<HTMLButtonElement>('button[aria-label="' + zh.retrySync + ': feature"]')!
+    expect(featureRetry).not.toBeNull()
+    const sideRetry = container.querySelector<HTMLButtonElement>('button[aria-label="' + zh.retrySync + ': side"]')
+    expect(sideRetry).not.toBeNull()
+    await click(featureRetry)
+    await waitFor(() => retries.length === 1)
+    expect(retries[0]).toEqual({ repoId: existingRepo.repoId, branch: 'feature' })
+    await waitFor(() => container.querySelector('[data-branch="feature"]')?.textContent?.includes(zh.statusSynced) ?? false)
+    expect(container.querySelector('button[aria-label="' + zh.retrySync + ': feature"]')).toBeNull()
+    expect(container.querySelector('button[aria-label="' + zh.retrySync + ': side"]')).not.toBeNull()
+
+    const defaultRetry = Array.from(container.querySelectorAll<HTMLButtonElement>('button'))
+      .find(button => button.textContent?.trim() === zh.retrySync && !button.hasAttribute('aria-label'))!
+    expect(defaultRetry).toBeDefined()
+    await click(defaultRetry)
+    await waitFor(() => retries.length === 2)
+    expect(retries[1]).toEqual({ repoId: existingRepo.repoId, branch: undefined })
   })
 })
 

@@ -11,7 +11,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { BindingEntry, CredentialMeta, RepositoryRecord } from './types.ts'
+import type { BindingEntry, CredentialMeta, RepositoryRecord, SyncState } from './types.ts'
 
 export interface StateData {
   repositories: RepositoryRecord[]
@@ -49,14 +49,25 @@ function normalizeRepositories(value: unknown): RepositoryRecord[] {
     const repoId = entry['repoId']
     if (typeof repoId !== 'string' || repoId === '') continue
     const sync = isRecord(entry['sync']) ? entry['sync'] : {}
-    const syncState = sync['state']
+    const branch = typeof entry['branch'] === 'string' && entry['branch'] !== '' ? entry['branch'] : 'main'
+    const legacyFingerprintBranch = typeof entry['legacyFingerprintBranch'] === 'string' && entry['legacyFingerprintBranch'] !== ''
+      ? entry['legacyFingerprintBranch']
+      : branch
+    const branchSync: Record<string, SyncState> = {}
+    if (isRecord(entry['branchSync'])) {
+      for (const [name, syncValue] of Object.entries(entry['branchSync'])) {
+        if (name === '' || name === branch) continue
+        branchSync[name] = normalizeSync(syncValue)
+      }
+    }
     result.push({
       repoId,
       name: typeof entry['name'] === 'string' ? entry['name'] : repoId,
       kind: entry['kind'] === 'remote' ? 'remote' : 'local',
       location: typeof entry['location'] === 'string' ? entry['location'] : '',
       localPath: typeof entry['localPath'] === 'string' ? entry['localPath'] : '',
-      branch: typeof entry['branch'] === 'string' && entry['branch'] !== '' ? entry['branch'] : 'main',
+      branch,
+      legacyFingerprintBranch,
       credentialRef: typeof entry['credentialRef'] === 'string' ? entry['credentialRef'] : null,
       autoPush: entry['autoPush'] !== false,
       formatVersion: 1,
@@ -68,16 +79,23 @@ function normalizeRepositories(value: unknown): RepositoryRecord[] {
         && typeof entry['pendingReconcile']['newHead'] === 'string'
           ? { oldHead: entry['pendingReconcile']['oldHead'], newHead: entry['pendingReconcile']['newHead'] }
           : null,
-      sync: {
-        state: syncState === 'pending' || syncState === 'synced' || syncState === 'failed' || syncState === 'diverged' ? syncState : 'idle',
-        lastError: typeof sync['lastError'] === 'string' ? sync['lastError'] : null,
-        lastErrorCode: typeof sync['lastErrorCode'] === 'string' ? sync['lastErrorCode'] : null,
-        lastAttemptAt: typeof sync['lastAttemptAt'] === 'string' ? sync['lastAttemptAt'] : null,
-        commitsAhead: typeof sync['commitsAhead'] === 'number' && Number.isFinite(sync['commitsAhead']) ? sync['commitsAhead'] : 0,
-      },
+      sync: normalizeSync(sync),
+      branchSync,
     })
   }
   return result
+}
+
+function normalizeSync(value: unknown): SyncState {
+  const sync = isRecord(value) ? value : {}
+  const state = sync['state']
+  return {
+    state: state === 'pending' || state === 'synced' || state === 'failed' || state === 'diverged' ? state : 'idle',
+    lastError: typeof sync['lastError'] === 'string' ? sync['lastError'] : null,
+    lastErrorCode: typeof sync['lastErrorCode'] === 'string' ? sync['lastErrorCode'] : null,
+    lastAttemptAt: typeof sync['lastAttemptAt'] === 'string' ? sync['lastAttemptAt'] : null,
+    commitsAhead: typeof sync['commitsAhead'] === 'number' && Number.isFinite(sync['commitsAhead']) ? sync['commitsAhead'] : 0,
+  }
 }
 
 function normalizeCredentials(value: unknown): CredentialMeta[] {

@@ -47,7 +47,7 @@ export interface PickerSnapshot {
 function fail(error: unknown): never {
   if (error instanceof RemoteError) throw error
   if (error instanceof WikiError) {
-    throw new RemoteError(`vicissitudePlume/${error.code as WikiErrorCode}`, error.message, {})
+    throw new RemoteError(`vicissitudePlume/${error.code as WikiErrorCode}`, error.message, { ...error.details })
   }
   // The Connection client requires error.details to be an object; undefined
   // makes it reject the whole envelope and hide the real failure.
@@ -190,10 +190,10 @@ export class VicissitudePlumeService extends TypertRemoteService {
 
   /** Retry a pending push without pull/rebase/force. */
   @Remote('retrySync')
-  async retrySync(repoId: string): Promise<HostSnapshot> {
+  async retrySync(repoId: string, branch?: string): Promise<HostSnapshot> {
     try {
-      await this.manager.retrySync(nonEmptyString(repoId, 'repoId'))
-      this.emitChange('repo-synced', { repoId })
+      await this.manager.retrySync(nonEmptyString(repoId, 'repoId'), branch)
+      this.emitChange('repo-synced', { repoId, ...(branch === undefined ? {} : { branch }) })
       return await this.snapshot()
     } catch (error: unknown) { fail(error) }
   }
@@ -204,7 +204,7 @@ export class VicissitudePlumeService extends TypertRemoteService {
     try {
       const repoIdValue = nonEmptyString(repoId, 'repoId')
       await this.withRepoLock(repoIdValue, async () => {
-        await reconcileBeforeWrite({ manager: this.manager, search: this.search }, repoIdValue, this.lifetime.signal)
+        await reconcileBeforeWrite({ manager: this.manager, search: this.search }, repoIdValue, undefined, this.lifetime.signal)
       })
       this.emitChange('repo-repaired', { repoId: repoIdValue })
       return await this.snapshot()
@@ -327,8 +327,8 @@ export class VicissitudePlumeService extends TypertRemoteService {
   // ── Read-only browser RPC ─────────────────────────────────────────────
 
   @Remote('browse')
-  async browse(input: { repoId: string; includeArchived?: boolean }): Promise<Awaited<ReturnType<WikiService['listPages']>>> {
-    try { return await this.wiki.listPages(nonEmptyString(input.repoId, 'repoId'), input.includeArchived === true) } catch (error: unknown) { fail(error) }
+  async browse(input: { repoId: string; includeArchived?: boolean; branch?: string }): Promise<Awaited<ReturnType<WikiService['listPages']>>> {
+    try { return await this.wiki.listPages(nonEmptyString(input.repoId, 'repoId'), input.includeArchived === true, input.branch, this.lifetime.signal) } catch (error: unknown) { fail(error) }
   }
 
   @Remote('browserSearch')
@@ -336,6 +336,7 @@ export class VicissitudePlumeService extends TypertRemoteService {
     try {
       return await this.search.search(nonEmptyString(input.repoId, 'repoId'), {
         query: input.query,
+        ...(input.branch === undefined ? {} : { branch: input.branch }),
         ...(input.kind === undefined ? {} : { kind: input.kind }),
         ...(input.includeArchived === undefined ? {} : { includeArchived: input.includeArchived }),
         ...(input.limit === undefined ? {} : { limit: input.limit }),
@@ -350,6 +351,7 @@ export class VicissitudePlumeService extends TypertRemoteService {
     try {
       return await this.wiki.read(nonEmptyString(input.repoId, 'repoId'), {
         ref: input.ref,
+        ...(input.branch === undefined ? {} : { branch: input.branch }),
         ...(input.revision === undefined ? {} : { revision: input.revision }),
         ...(input.offset === undefined ? {} : { offset: input.offset }),
         ...(input.limit === undefined ? {} : { limit: input.limit }),
@@ -362,6 +364,7 @@ export class VicissitudePlumeService extends TypertRemoteService {
     try {
       return await this.wiki.history(nonEmptyString(input.repoId, 'repoId'), {
         pageId: input.pageId,
+        ...(input.branch === undefined ? {} : { branch: input.branch }),
         ...(input.limit === undefined ? {} : { limit: input.limit }),
         ...(input.offset === undefined ? {} : { offset: input.offset }),
       }, this.lifetime.signal)
@@ -369,8 +372,8 @@ export class VicissitudePlumeService extends TypertRemoteService {
   }
 
   @Remote('browserLint')
-  async browserLint(input: { repoId: string }): Promise<unknown> {
-    try { return await this.wiki.lint(nonEmptyString(input.repoId, 'repoId'), this.lifetime.signal) } catch (error: unknown) { fail(error) }
+  async browserLint(input: { repoId: string; branch?: string }): Promise<unknown> {
+    try { return await this.wiki.lint(nonEmptyString(input.repoId, 'repoId'), input.branch, this.lifetime.signal) } catch (error: unknown) { fail(error) }
   }
 
   // ── Model tool backends ───────────────────────────────────────────────
@@ -403,17 +406,21 @@ export class VicissitudePlumeService extends TypertRemoteService {
   }
 
   /** Backend of wiki_lint. */
-  async toolLint(sessionId: string | undefined, hasToolStep: boolean, signal: AbortSignal): Promise<unknown> {
+  async toolLint(sessionId: string | undefined, hasToolStep: boolean, input: { readonly branch?: unknown }, signal: AbortSignal): Promise<unknown> {
     const repoId = await this.repoForTool(sessionId, hasToolStep)
-    return await this.wiki.lint(repoId, signal)
+    return await this.wiki.lint(repoId, input.branch, signal)
   }
 
   /** Backend of wiki_commit (the only writing tool). */
   async toolCommit(sessionId: string | undefined, hasToolStep: boolean, input: WikiCommitInput, signal: AbortSignal): Promise<WikiCommitResult> {
     if (sessionId === undefined || sessionId === '') throw new WikiError('WIKI_ACTOR_REQUIRED', 'wiki_commit requires a calling Session')
     const repoId = await this.repoForTool(sessionId, hasToolStep)
-    return await this.withRepoLock(repoId, async () =>
+    const result = await this.withRepoLock(repoId, async () =>
       await executeWikiCommit({ manager: this.manager, search: this.search, repoId, sessionId }, input, signal))
+    this.emitChange('tool-commit', {
+      repoId, branch: result.branch, createdBranch: result.createdBranch, replayed: result.replayed, changeSetId: result.changeSetId,
+    })
+    return result
   }
 }
 

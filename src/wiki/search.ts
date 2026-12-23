@@ -1,17 +1,24 @@
 /**
  * Per-repository derived search cache: .cache/llm-wiki/search.sqlite.
- * The database is disposable and rebuilt from HEAD Markdown whenever it is
- * missing, corrupt, or behind HEAD. Failures report `index degraded` rather
- * than an empty Wiki. @module @trisetide/vicissitude-plume/wiki/search
+ * Each local branch keeps its own database: the repository default branch
+ * keeps the legacy `.cache/llm-wiki/search.sqlite` path and other branches
+ * live under `.cache/llm-wiki/branches/<slug>-<hash>/search.sqlite`, so one
+ * branch's snapshot never answers another branch's search.
+ * The database is disposable and rebuilt from the target branch HEAD
+ * Markdown whenever it is missing, corrupt, or behind that branch's HEAD.
+ * Failures report `index degraded` rather than an empty Wiki.
+ * @module @trisetide/vicissitude-plume/wiki/search
  */
 
+import { createHash } from 'node:crypto'
 import { existsSync, rmSync } from 'node:fs'
 import { mkdir, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { WikiError, errorMessage } from '../errors.ts'
+import type { RepositoryRecord } from '../types.ts'
 import type { RepoManager } from '../repo/manager.ts'
-import { headCommit } from '../repo/gitRepo.ts'
+import { resolveBranch } from '../repo/branches.ts'
 import { runGit } from '../repo/git.ts'
 import { excerptBody } from './pages.ts'
 import { loadSnapshot } from './snapshot.ts'
@@ -23,6 +30,8 @@ export interface SearchInput {
   readonly limit?: number
   readonly after?: string
   readonly before?: string
+  /** Target local branch; omitted uses the repository default branch. */
+  readonly branch?: string
 }
 
 export interface SearchItem {
@@ -40,6 +49,7 @@ export interface SearchItem {
 
 export interface SearchResponse {
   readonly repoId: string
+  readonly branch: string
   readonly head: string
   readonly query: string
   readonly items: readonly SearchItem[]
@@ -48,6 +58,7 @@ export interface SearchResponse {
 }
 
 export interface CacheInspection {
+  readonly branch: string
   readonly exists: boolean
   readonly fresh: boolean
   readonly head: string | null
@@ -80,6 +91,14 @@ const SELECT_COLUMNS = 'p.page_id, p.path, p.blob, p.title, p.kind, p.status, p.
 /** Locate the cache directory of a working tree. */
 export function cacheDirFor(localPath: string): string {
   return join(localPath, '.cache', 'llm-wiki')
+}
+
+/** Cache file for one branch: the default branch keeps the legacy path. */
+export function searchCachePath(localPath: string, branch: string, defaultBranch: string): string {
+  if (branch === defaultBranch) return join(cacheDirFor(localPath), 'search.sqlite')
+  const slug = branch.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '_').slice(0, 40) || 'branch'
+  const hash = createHash('sha256').update(branch).digest('hex').slice(0, 12)
+  return join(cacheDirFor(localPath), 'branches', `${slug}-${hash}`, 'search.sqlite')
 }
 
 function parseTime(value: string | undefined, name: string): number | undefined {
@@ -120,7 +139,7 @@ export class SearchService {
       snapshot = await loadSnapshot(this.manager, repoId, head, signal)
     } catch (error: unknown) {
       if (error instanceof WikiError && error.code === 'WIKI_REPO_UNAVAILABLE') throw error
-      throw new WikiError('WIKI_INDEX_DEGRADED', `index degraded: cannot read HEAD Markdown: ${errorMessage(error)}`)
+      throw new WikiError('WIKI_INDEX_DEGRADED', `index degraded: cannot read branch HEAD Markdown: ${errorMessage(error)}`)
     }
     await mkdir(dirname(dbPath), { recursive: true })
     const temporary = `${dbPath}.${String(process.pid)}.${Date.now().toString(36)}.tmp`
@@ -162,19 +181,17 @@ export class SearchService {
     }
   }
 
-  /** Ensure the cache is at HEAD; rebuilds when missing, corrupt, or stale. */
-  async ensureFresh(repoId: string, signal?: AbortSignal): Promise<{ head: string; status: 'fresh' | 'rebuilt'; builtAt: string; pages: number }> {
-    const record = await this.manager.requireRecord(repoId)
-    const head = await headCommit(record.localPath, signal === undefined ? {} : { signal })
-    if (head === undefined) throw new WikiError('WIKI_STORE_UNAVAILABLE', 'repository has no HEAD commit')
-    const dbPath = join(cacheDirFor(record.localPath), 'search.sqlite')
+  private async ensureFreshAt(
+    repoId: string, record: RepositoryRecord, branch: string, head: string, signal?: AbortSignal,
+  ): Promise<{ branch: string; head: string; status: 'fresh' | 'rebuilt'; builtAt: string; pages: number }> {
+    const dbPath = searchCachePath(record.localPath, branch, record.branch)
     let exists = false
     try { exists = (await stat(dbPath)).isFile() } catch { exists = false }
     if (exists) {
       try {
         const meta = readMeta(dbPath)
         if (meta !== undefined && meta.head === head) {
-          return { head, status: 'fresh', builtAt: meta.builtAt, pages: meta.pages }
+          return { branch, head, status: 'fresh', builtAt: meta.builtAt, pages: meta.pages }
         }
       } catch {
         removeCacheFiles(dbPath)
@@ -182,27 +199,34 @@ export class SearchService {
     }
     await this.rebuild(repoId, head, dbPath, signal)
     const meta = readMeta(dbPath)
-    return { head, status: 'rebuilt', builtAt: meta?.builtAt ?? new Date().toISOString(), pages: meta?.pages ?? 0 }
+    return { branch, head, status: 'rebuilt', builtAt: meta?.builtAt ?? new Date().toISOString(), pages: meta?.pages ?? 0 }
   }
 
-  /** Non-mutating cache inspection for lint and views. */
-  async inspectCache(repoId: string): Promise<CacheInspection> {
+  /** Ensure one branch's cache is at that branch's HEAD; omitted branch uses the default branch. */
+  async ensureFresh(repoId: string, branch?: string, signal?: AbortSignal): Promise<{ branch: string; head: string; status: 'fresh' | 'rebuilt'; builtAt: string; pages: number }> {
+    const resolved = await resolveBranch(this.manager, repoId, branch, signal)
+    return await this.ensureFreshAt(repoId, resolved.record, resolved.branch, resolved.head, signal)
+  }
+
+  /** Non-mutating cache inspection for lint and views, scoped to one branch. */
+  async inspectCache(repoId: string, branch?: string, signal?: AbortSignal): Promise<CacheInspection> {
+    let branchName = typeof branch === 'string' ? branch : ''
     try {
-      const record = await this.manager.requireRecord(repoId)
-      const head = await headCommit(record.localPath)
-      const dbPath = join(cacheDirFor(record.localPath), 'search.sqlite')
+      const resolved = await resolveBranch(this.manager, repoId, branch, signal)
+      branchName = resolved.branch
+      const dbPath = searchCachePath(resolved.record.localPath, resolved.branch, resolved.record.branch)
       let exists = false
       try { exists = (await stat(dbPath)).isFile() } catch { exists = false }
-      if (!exists) return { exists: false, fresh: false, head: null, builtAt: null, pages: 0 }
+      if (!exists) return { branch: branchName, exists: false, fresh: false, head: null, builtAt: null, pages: 0 }
       try {
         const meta = readMeta(dbPath)
-        if (meta === undefined) return { exists: true, fresh: false, head: null, builtAt: null, pages: 0, error: 'index metadata is unreadable' }
-        return { exists: true, fresh: head !== undefined && meta.head === head, head: meta.head, builtAt: meta.builtAt, pages: meta.pages }
+        if (meta === undefined) return { branch: branchName, exists: true, fresh: false, head: null, builtAt: null, pages: 0, error: 'index metadata is unreadable' }
+        return { branch: branchName, exists: true, fresh: meta.head === resolved.head, head: meta.head, builtAt: meta.builtAt, pages: meta.pages }
       } catch (error: unknown) {
-        return { exists: true, fresh: false, head: null, builtAt: null, pages: 0, error: errorMessage(error) }
+        return { branch: branchName, exists: true, fresh: false, head: null, builtAt: null, pages: 0, error: errorMessage(error) }
       }
     } catch (error: unknown) {
-      return { exists: false, fresh: false, head: null, builtAt: null, pages: 0, error: errorMessage(error) }
+      return { branch: branchName, exists: false, fresh: false, head: null, builtAt: null, pages: 0, error: errorMessage(error) }
     }
   }
 
@@ -238,9 +262,9 @@ export class SearchService {
     }
   }
 
-  private async lastModified(cwd: string, path: string, signal?: AbortSignal): Promise<number | undefined> {
+  private async lastModified(cwd: string, ref: string, path: string, signal?: AbortSignal): Promise<number | undefined> {
     try {
-      const result = await runGit(['log', '-1', '--format=%ct', '--', path], {
+      const result = await runGit(['log', '-1', '--format=%ct', ref, '--', path], {
         cwd, allowNonZero: true, ...(signal === undefined ? {} : { signal }),
       })
       const output = result.stdout.toString('utf8')
@@ -251,7 +275,7 @@ export class SearchService {
     }
   }
 
-  /** Search the current HEAD index for candidate pages (never whole pages). */
+  /** Search the target branch HEAD index for candidate pages (never whole pages). */
   async search(repoId: string, input: SearchInput, signal?: AbortSignal): Promise<SearchResponse> {
     const query = typeof input.query === 'string' ? input.query.trim() : ''
     if (query === '') throw new WikiError('WIKI_INVALID_INPUT', 'query is required')
@@ -260,9 +284,11 @@ export class SearchService {
     if (!Number.isInteger(limitInput) || limitInput < 1 || limitInput > 50) throw new WikiError('WIKI_INVALID_INPUT', 'limit must be an integer from 1 to 50')
     const after = parseTime(input.after, 'after')
     const before = parseTime(input.before, 'before')
-    const record = await this.manager.requireRecord(repoId)
-    const fresh = await this.ensureFresh(repoId, signal)
-    const dbPath = join(cacheDirFor(record.localPath), 'search.sqlite')
+    const resolved = await resolveBranch(this.manager, repoId, input.branch, signal)
+    const record = resolved.record
+    const branch = resolved.branch
+    const fresh = await this.ensureFreshAt(repoId, record, branch, resolved.head, signal)
+    const dbPath = searchCachePath(record.localPath, branch, record.branch)
     const terms = query.toLowerCase().split(/\s+/).filter(term => term !== '').slice(0, 8)
     let rows: PageRow[]
     try {
@@ -323,7 +349,7 @@ export class SearchService {
     if (after !== undefined || before !== undefined) {
       const kept: typeof scored = []
       for (const candidate of scored.slice(0, 120)) {
-        const time = await this.lastModified(record.localPath, candidate.row.path, signal)
+        const time = await this.lastModified(record.localPath, fresh.head, candidate.row.path, signal)
         if (time === undefined) continue
         if (after !== undefined && time < Math.floor(after / 1000)) continue
         if (before !== undefined && time > Math.ceil(before / 1000)) continue
@@ -333,6 +359,6 @@ export class SearchService {
       filtered = kept
     }
     const items = filtered.slice(0, limitInput).map(entry => entry.item)
-    return { repoId, head: fresh.head, query, items, total: filtered.length, index: { status: fresh.status } }
+    return { repoId, branch, head: fresh.head, query, items, total: filtered.length, index: { status: fresh.status } }
   }
 }

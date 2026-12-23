@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type { CredentialDraft, CredentialView, HostSnapshot, RepoView, VicissitudePlumeApi } from './api.ts'
+import type { CredentialDraft, CredentialView, HostSnapshot, RepoView, SyncState, VicissitudePlumeApi } from './api.ts'
 import { messageOf, REPO_STATUS_KEYS } from './api.ts'
 import { notifyChanged, subscribeChanged } from './events.ts'
 import type { VicissitudePlumeLocaleKey } from './locales.ts'
@@ -39,6 +39,9 @@ const styles: Record<string, CSSProperties> = {
   steps: { margin: 0, paddingLeft: '20px', display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '13px', lineHeight: '20px' },
   buttonBusy: { display: 'inline-flex', alignItems: 'center', gap: '6px' },
   status: { display: 'flex', alignItems: 'center', gap: '6px', margin: 0, fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-secondary)' },
+  branchSyncList: { display: 'flex', flexDirection: 'column', gap: '6px', paddingTop: '6px', borderTop: '0.5px solid var(--dsw-alias-border-l3)' },
+  branchSyncTitle: { margin: 0, fontSize: '11px', lineHeight: '17px', color: 'var(--dsw-alias-label-tertiary)' },
+  branchSyncRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', fontSize: '12px' },
 }
 
 const SPINNER_CSS = [
@@ -63,6 +66,14 @@ function buttonStyle(): CSSProperties { return styles.button! }
 
 function field(label: string, control: ReactNode): ReactNode {
   return <label style={styles.field}><span>{label}</span>{control}</label>
+}
+
+function branchSyncLabel(t: SettingsPageProps['t'], state: SyncState['state']): string {
+  if (state === 'synced') return t('statusSynced')
+  if (state === 'pending') return t('statusSyncPending')
+  if (state === 'failed') return t('statusSyncFailed')
+  if (state === 'diverged') return t('statusDiverged')
+  return t('statusIdle')
 }
 
 const GUIDE_STEP_KEYS: readonly VicissitudePlumeLocaleKey[] = [
@@ -171,9 +182,13 @@ function CredentialGuideDialog(props: { readonly t: SettingsPageProps['t']; read
 function RepoRow(props: {
   repo: RepoView; t: SettingsPageProps['t']; busy: string | undefined;
   credentialName: (id: string | null) => string;
-  onEdit: () => void; onDelete: () => void; onRetry: () => void; onRepair: () => void; onTest: () => void; testResult?: { ok: boolean; message: string } | undefined;
+  onEdit: () => void; onDelete: () => void; onRetry: () => void; onRetryBranch: (branch: string) => void; onRepair: () => void; onTest: () => void; testResult?: { ok: boolean; message: string } | undefined;
 }): ReactNode {
   const { repo, t, busy } = props
+  const availableBranches = repo.availableBranches ?? []
+  const branchSyncEntries = Object.entries(repo.branchSync ?? {})
+    .filter(([branch]) => branch !== repo.branch)
+    .sort(([left], [right]) => left.localeCompare(right))
   return (
     <div style={styles.card}>
       <div style={styles.row}>
@@ -184,7 +199,8 @@ function RepoRow(props: {
       </div>
       <div style={styles.code}>{repo.locationDisplay}</div>
       <div style={styles.row}>
-        <span style={styles.chip}>{t('branch')}: {repo.branch}</span>
+        <span style={styles.chip}>{t('defaultBranch')}: {repo.branch}</span>
+        <span style={styles.chip}>{t('availableBranches')}: {availableBranches.length === 0 ? '—' : availableBranches.join(', ')}</span>
         {repo.currentBranch !== null ? <span style={styles.chip}>{t('currentBranch')}: {repo.currentBranch}</span> : null}
         <span style={styles.chip}>{t('initialized')}: {repo.initialized ? '✓' : '✗'}</span>
         <span style={styles.chip}>{t('commitsAhead')}: {repo.commitsAhead}</span>
@@ -193,6 +209,32 @@ function RepoRow(props: {
       </div>
       {repo.lastError !== null ? <div style={styles.error}>{t('lastError')}: {repo.lastError}</div> : null}
       {repo.recovery !== null && repo.recovery !== undefined ? <div style={styles.error}>{t('recovery')}: {repo.recovery}</div> : null}
+      {branchSyncEntries.length === 0 ? null : (
+        <div style={styles.branchSyncList}>
+          <p style={styles.branchSyncTitle}>{t('branchSyncTitle')}</p>
+          {branchSyncEntries.map(([branch, sync]) => (
+            <div key={branch} style={styles.branchSyncRow} data-branch={branch}>
+              <span style={styles.chip}>{branch}</span>
+              <span style={styles.chip}>{branchSyncLabel(t, sync.state)}</span>
+              {sync.commitsAhead > 0 ? <span style={styles.chip}>{t('commitsAhead')}: {sync.commitsAhead}</span> : null}
+              {sync.state === 'pending' || sync.state === 'diverged' ? (
+                <button
+                  type="button"
+                  style={buttonStyle()}
+                  disabled={busy !== undefined}
+                  aria-label={t('retrySync') + ': ' + branch}
+                  title={t('retrySync') + ': ' + branch}
+                  aria-busy={busy === 'retry:' + branch ? true : undefined}
+                  onClick={() => props.onRetryBranch(branch)}
+                >{busy === 'retry:' + branch ? t('syncing') : t('retrySync')}</button>
+              ) : null}
+              {sync.lastError === null ? null : (
+                <div style={styles.error}>{sync.lastError}{sync.lastErrorCode === null ? '' : ' (' + sync.lastErrorCode + ')'}</div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
       <div style={styles.row}>
         <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={props.onEdit}>{t('editRepo')}</button>
         <button type="button" style={buttonStyle()} disabled={busy !== undefined} aria-busy={busy === 'test-repo' ? true : undefined} onClick={props.onTest}>
@@ -436,6 +478,7 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
             onEdit={() => openEditRepo(repo)}
             onDelete={() => { if (window.confirm(t('deleteRepoConfirm'))) void run('delete', () => api.deleteRepo(repo.repoId, new AbortController().signal), 'repoDeleted') }}
             onRetry={() => { void run('retry', () => api.retrySync(repo.repoId, new AbortController().signal), 'actionDone') }}
+            onRetryBranch={(branch) => { void run('retry:' + branch, () => api.retrySync(repo.repoId, new AbortController().signal, branch), 'actionDone') }}
             onRepair={() => { void run('repair', () => api.repairRepo(repo.repoId, new AbortController().signal), 'actionDone') }}
             onTest={async () => {
               setBusy('test-repo')
@@ -516,7 +559,7 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
               {editingRepoId === null
                 ? field(t('location'), <input style={inputStyle()} placeholder={t('locationHint')} value={repoForm.location} onChange={event => setRepoForm({ ...repoForm, location: event.target.value })} />)
                 : <div style={{ ...styles.field }}><span>{t('location')}</span><span style={styles.code}>{repoForm.location}</span></div>}
-              {field(t('branch'), <input style={inputStyle()} placeholder={t('branchHint')} value={repoForm.branch} onChange={event => setRepoForm({ ...repoForm, branch: event.target.value })} />)}
+          {field(t('defaultBranch'), <input style={inputStyle()} placeholder={t('branchHint')} value={repoForm.branch} onChange={event => setRepoForm({ ...repoForm, branch: event.target.value })} />)}
               {field(t('credential'), (
                 <select style={inputStyle()} value={repoForm.credentialRef} onChange={event => setRepoForm({ ...repoForm, credentialRef: event.target.value })}>
                   <option value="">{t('noCredential')}</option>

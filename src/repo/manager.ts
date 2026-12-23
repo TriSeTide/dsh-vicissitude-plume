@@ -18,8 +18,9 @@ import { CredentialService } from './credentials.ts'
 import { RepoGit } from './exec.ts'
 import { GitAskpass, redactLocation, redactText, runGit, classifyGitFailure } from './git.ts'
 import {
-  commitsAhead, currentBranch, ensureCacheExcluded, headCommit, listTree, readBlobs, worktreeStatus,
+  branchCommit, commitsAhead, currentBranch, ensureCacheExcluded, headCommit, listLocalBranches, listTree, readBlobs, worktreeStatus,
 } from './gitRepo.ts'
+import { branchNotFoundError, validateBranchName } from './branches.ts'
 import { assertCompatibleWiki, ensureGitignoreCacheRule, validateWikiRevision, writeInitialWikiFiles } from './init.ts'
 
 const REMOTE_SCHEME = /^(?:https?|ssh|git|file):\/\//i
@@ -80,6 +81,12 @@ const EMPTY_SYNC: SyncState = {
   state: 'idle', lastError: null, lastErrorCode: null, lastAttemptAt: null, commitsAhead: 0,
 }
 
+/** Sync state of one branch: the default branch lives in the legacy `sync` field. */
+export function syncForBranch(record: Pick<RepositoryRecord, 'branch' | 'sync' | 'branchSync'>, branch: string): SyncState {
+  if (branch === record.branch) return record.sync
+  return record.branchSync?.[branch] ?? EMPTY_SYNC
+}
+
 export interface RepoManagerDeps {
   readonly stateDir: string
   readonly store: StateStore
@@ -110,13 +117,7 @@ export class RepoManager {
   }
 
   private async validateBranch(branch: string): Promise<string> {
-    const value = branch.trim()
-    if (value === '') throw new WikiError('WIKI_INVALID_INPUT', 'branch name is required')
-    const result = await runGit(['check-ref-format', '--branch', value], {
-      cwd: this.deps.stateDir, allowNonZero: true,
-    })
-    if (result.code !== 0) throw new WikiError('WIKI_INVALID_INPUT', `invalid branch name: ${value}`)
-    return value
+    return await validateBranchName(this.deps.stateDir, branch)
   }
 
   private async assertCredentialExists(credentialRef: string | null): Promise<void> {
@@ -147,6 +148,7 @@ export class RepoManager {
     }
     let view: RepoView = {
       ...base,
+      availableBranches: [],
       initialized: false,
       currentBranch: null,
       head: null,
@@ -164,6 +166,7 @@ export class RepoManager {
       }
       const head = await headCommit(repo.localPath)
       const branch = await currentBranch(repo.localPath)
+      const availableBranches = await listLocalBranches(repo.localPath)
       if (head === undefined) {
         const fallbackStatus: RepoView['status'] = repo.sync.lastErrorCode === 'WIKI_AUTH_FAILED'
           ? 'needs-auth'
@@ -171,6 +174,7 @@ export class RepoManager {
         return {
           ...view,
           currentBranch: branch ?? null,
+          availableBranches,
           status: fallbackStatus,
           lastError: repo.sync.lastError ?? 'repository has no HEAD commit',
         }
@@ -192,6 +196,7 @@ export class RepoManager {
         : repo.sync.lastError
       view = {
         ...view,
+        availableBranches,
         initialized,
         currentBranch: branch ?? null,
         head,
@@ -303,8 +308,9 @@ export class RepoManager {
       const now = nowIso()
       const record: RepositoryRecord = {
         repoId, name: basics.name, kind: 'local', location: localPath, localPath, branch,
+        legacyFingerprintBranch: branch,
         credentialRef: basics.credentialRef, autoPush: basics.autoPush, formatVersion: 1,
-        createdAt: now, updatedAt: now, recovery: null, pendingReconcile: null, sync: { ...EMPTY_SYNC },
+        createdAt: now, updatedAt: now, recovery: null, pendingReconcile: null, sync: { ...EMPTY_SYNC }, branchSync: {},
       }
       await this.deps.store.mutate((draft) => { draft.repositories.push(record) })
       void created
@@ -325,8 +331,9 @@ export class RepoManager {
     const now = nowIso()
     let record: RepositoryRecord = {
       repoId, name: basics.name, kind: 'remote', location: basics.location, localPath, branch,
+      legacyFingerprintBranch: branch,
       credentialRef: basics.credentialRef, autoPush: basics.autoPush, formatVersion: 1,
-      createdAt: now, updatedAt: now, recovery: null, pendingReconcile: null, sync: { ...EMPTY_SYNC },
+      createdAt: now, updatedAt: now, recovery: null, pendingReconcile: null, sync: { ...EMPTY_SYNC }, branchSync: {},
     }
     const runner = this.gitFor(record)
     let registered = false
@@ -356,7 +363,7 @@ export class RepoManager {
             throw new WikiError('WIKI_BRANCH_MISMATCH', `remote has no unambiguous default branch; specify one of: ${heads.join(', ') || '(none)'}`)
           }
           branch = candidate
-          record = { ...record, branch }
+          record = { ...record, branch, legacyFingerprintBranch: branch }
         }
         const branchRef = `refs/heads/${branch}`
         if (!heads.includes(branch)) {
@@ -415,12 +422,22 @@ export class RepoManager {
       const index = draft.repositories.findIndex(repo => repo.repoId === repoId)
       if (index === -1) throw new WikiError('WIKI_REPO_UNAVAILABLE', `Wiki repository is unavailable: ${repoId}`)
       const current = draft.repositories[index]!
+      let sync = current.sync
+      let branchSync = current.branchSync ?? {}
+      if (branch !== undefined && branch !== current.branch) {
+        // Re-key the per-branch sync map so the old default branch state is not lost.
+        const carried = { ...branchSync, [current.branch]: current.sync }
+        delete carried[branch]
+        sync = branchSync[branch] ?? { ...EMPTY_SYNC }
+        branchSync = carried
+      }
       const next: RepositoryRecord = {
         ...current,
         ...(patch.name === undefined ? {} : { name: patch.name.trim() }),
         ...(branch === undefined ? {} : { branch }),
         ...(patch.credentialRef === undefined ? {} : { credentialRef: patch.credentialRef === '' ? null : patch.credentialRef }),
         ...(patch.autoPush === undefined ? {} : { autoPush: patch.autoPush }),
+        ...(branch === undefined ? {} : { sync, branchSync }),
         updatedAt: nowIso(),
       }
       if (patch.location !== undefined && patch.location.trim() !== current.location) {
@@ -458,66 +475,78 @@ export class RepoManager {
     })
   }
 
-  private async setSync(repoId: string, sync: SyncState): Promise<void> {
+  private async setBranchSync(repoId: string, branch: string, sync: SyncState): Promise<void> {
     await this.deps.store.mutate((draft) => {
       const index = draft.repositories.findIndex(repo => repo.repoId === repoId)
       if (index === -1) return
-      draft.repositories[index] = { ...draft.repositories[index]!, updatedAt: nowIso(), sync }
+      const current = draft.repositories[index]!
+      if (branch === current.branch) {
+        draft.repositories[index] = { ...current, updatedAt: nowIso(), sync }
+        return
+      }
+      const branchSync = { ...(current.branchSync ?? {}) }
+      if (sync.state === 'idle' && sync.lastError === null && sync.lastErrorCode === null) delete branchSync[branch]
+      else branchSync[branch] = sync
+      draft.repositories[index] = { ...current, updatedAt: nowIso(), branchSync }
     })
   }
 
   /** After a successful commit: mark pending, maybe auto-push, never throw for push failure. */
-  async afterCommit(repoId: string, signal?: AbortSignal): Promise<SyncState> {
+  async afterCommit(repoId: string, branch: string, signal?: AbortSignal): Promise<SyncState> {
     const record = await this.requireRecord(repoId)
     const hasOrigin = await this.hasOrigin(record)
     if (!hasOrigin) {
-      await this.setSync(repoId, { ...EMPTY_SYNC })
+      await this.setBranchSync(repoId, branch, { ...EMPTY_SYNC })
       return { ...EMPTY_SYNC }
     }
-    const ahead = await commitsAhead(record.localPath, record.branch, true, signal)
-    await this.setSync(repoId, { state: 'pending', lastError: null, lastErrorCode: null, lastAttemptAt: null, commitsAhead: ahead })
-    if (!record.autoPush) return (await this.requireRecord(repoId)).sync
+    const ahead = await commitsAhead(record.localPath, branch, true, signal)
+    await this.setBranchSync(repoId, branch, { state: 'pending', lastError: null, lastErrorCode: null, lastAttemptAt: null, commitsAhead: ahead })
+    if (!record.autoPush) return syncForBranch(await this.requireRecord(repoId), branch)
     try {
-      await this.pushNow(repoId, signal)
+      await this.pushNow(repoId, branch, signal)
     } catch (error: unknown) {
       // pushNow records its own failure; a store failure must not turn a commit into a failure.
       void error
     }
-    return (await this.requireRecord(repoId)).sync
+    return syncForBranch(await this.requireRecord(repoId), branch)
   }
 
-  /** Push HEAD to the configured remote branch without force. Records state. */
-  async pushNow(repoId: string, signal?: AbortSignal): Promise<SyncState> {
+  /** Push one local branch to its same-named remote branch without force. Records per-branch state. */
+  async pushNow(repoId: string, branch?: string, signal?: AbortSignal): Promise<SyncState> {
     const record = await this.requireRecord(repoId)
+    const target = branch === undefined ? record.branch : await validateBranchName(record.localPath, branch, signal)
+    const availableBranches = await listLocalBranches(record.localPath, signal)
+    const localHead = await branchCommit(record.localPath, target, signal)
+    if (localHead === undefined) throw branchNotFoundError(target, record.branch, availableBranches)
     if (!(await this.hasOrigin(record))) {
       const idle: SyncState = { ...EMPTY_SYNC }
-      await this.setSync(repoId, idle)
+      await this.setBranchSync(repoId, target, idle)
       return idle
     }
     const attemptAt = nowIso()
     const runner = this.gitFor(record)
     let next: SyncState
     try {
-      const result = await runner.run(['push', 'origin', `HEAD:refs/heads/${record.branch}`], {
+      const result = await runner.run(['push', 'origin', `refs/heads/${target}:refs/heads/${target}`], {
         timeoutMs: 120_000, allowNonZero: true,
         ...(signal === undefined ? {} : { signal }),
       })
       if (result.code === 0) {
-        await runner.run(['update-ref', `refs/remotes/origin/${record.branch}`, 'HEAD'], { allowNonZero: true })
+        await runner.run(['update-ref', `refs/remotes/origin/${target}`, localHead], { allowNonZero: true })
         next = { state: 'synced', lastError: null, lastErrorCode: null, lastAttemptAt: attemptAt, commitsAhead: 0 }
       } else {
         const stderr = result.stderr
         const diverged = isDivergedPushFailure(stderr)
         const code = diverged ? 'WIKI_REMOTE_DIVERGED' : classifyGitFailure(stderr)
         const message = diverged
-          ? 'remote branch has diverged; automatic pull, merge, rebase, or force-push is disabled — reconcile it manually'
+          ? `remote branch ${target} has diverged; automatic pull, merge, rebase, or force-push is disabled — reconcile it manually`
           : `push failed: ${redactText(stderr.trim() || `exit code ${String(result.code)}`)}`
         next = {
           state: diverged ? 'diverged' : 'pending',
           lastError: message,
           lastErrorCode: code,
           lastAttemptAt: attemptAt,
-          commitsAhead: await commitsAhead(record.localPath, record.branch, true, signal).catch(() => record.sync.commitsAhead),
+          commitsAhead: await commitsAhead(record.localPath, target, true, signal).catch(() => syncForBranch(record, target).commitsAhead),
         }
       }
     } catch (error: unknown) {
@@ -526,20 +555,25 @@ export class RepoManager {
         lastError: redactText(errorMessage(error)),
         lastErrorCode: errorCode(error),
         lastAttemptAt: attemptAt,
-        commitsAhead: record.sync.commitsAhead,
+        commitsAhead: syncForBranch(record, target).commitsAhead,
       }
     }
-    await this.setSync(repoId, next)
+    await this.setBranchSync(repoId, target, next)
     return next
   }
 
-  /** Retry a failed/pending push without touching remote history. */
-  async retrySync(repoId: string): Promise<RepoView> {
+  /** Retry a failed/pending push for one branch (default branch by default) without touching remote history. */
+  async retrySync(repoId: string, branch?: string): Promise<RepoView> {
     const record = await this.requireRecord(repoId)
+    const target = branch === undefined ? record.branch : await validateBranchName(record.localPath, branch)
+    const availableBranches = await listLocalBranches(record.localPath)
+    if ((await branchCommit(record.localPath, target)) === undefined) {
+      throw branchNotFoundError(target, record.branch, availableBranches)
+    }
     if (!(await this.hasOrigin(record))) {
       throw new WikiError('WIKI_INVALID_OPERATION', 'repository has no origin remote to sync with')
     }
-    await this.pushNow(repoId)
+    await this.pushNow(repoId, target)
     return await this.view(await this.requireRecord(repoId))
   }
 

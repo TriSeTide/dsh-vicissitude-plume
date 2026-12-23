@@ -6,6 +6,7 @@
 
 import { WikiError, errorMessage } from '../errors.ts'
 import type { RepoManager } from '../repo/manager.ts'
+import { resolveBranch } from '../repo/branches.ts'
 import { commitInfo, listTree, readObject, parseTrailers } from '../repo/gitRepo.ts'
 import { runGit } from '../repo/git.ts'
 import { parseLinks, parsePage, type WikiPage } from './pages.ts'
@@ -17,12 +18,14 @@ export interface ReadInput {
   readonly revision?: unknown
   readonly offset?: unknown
   readonly limit?: unknown
+  readonly branch?: unknown
 }
 
 export interface HistoryInput {
   readonly pageId?: unknown
   readonly limit?: unknown
   readonly offset?: unknown
+  readonly branch?: unknown
 }
 
 export interface PageSummary {
@@ -77,13 +80,14 @@ export class WikiService {
     return this.searchService.search(repoId, input, signal)
   }
 
-  async listPages(repoId: string, includeArchived = false): Promise<{ repoId: string; head: string; pages: PageSummary[] }> {
-    const snapshot = await loadSnapshot(this.manager, repoId)
+  async listPages(repoId: string, includeArchived = false, branch?: unknown, signal?: AbortSignal): Promise<{ repoId: string; branch: string; head: string; availableBranches: string[]; pages: PageSummary[] }> {
+    const resolved = await resolveBranch(this.manager, repoId, branch, signal)
+    const snapshot = await loadSnapshot(this.manager, repoId, resolved.head, signal)
     const pages = snapshot.pages.filter(page => includeArchived || page.meta.status === 'active').map(page => ({
       pageId: page.meta.pageId, path: page.path, title: page.meta.title, kind: page.meta.kind ?? null,
       status: page.meta.status, revision: page.blob, aliases: page.meta.aliases, sources: page.meta.sources,
     }))
-    return { repoId, head: snapshot.head, pages }
+    return { repoId, branch: resolved.branch, head: snapshot.head, availableBranches: [...resolved.availableBranches], pages }
   }
 
   private async readPageAtRevision(repoId: string, page: WikiPage, revision: string, signal?: AbortSignal): Promise<{ page: WikiPage; revision: string }> {
@@ -146,7 +150,8 @@ export class WikiService {
   async read(repoId: string, input: ReadInput, signal?: AbortSignal) {
     const ref = typeof input.ref === 'string' ? input.ref.trim() : ''
     if (ref === '') throw new WikiError('WIKI_INVALID_INPUT', 'ref is required (a pageId or sourceId)')
-    const snapshot = await loadSnapshot(this.manager, repoId, undefined, signal)
+    const resolved = await resolveBranch(this.manager, repoId, input.branch, signal)
+    const snapshot = await loadSnapshot(this.manager, repoId, resolved.head, signal)
     const page = snapshot.byId.get(ref)
     if (page !== undefined) {
       let selected = page
@@ -171,7 +176,7 @@ export class WikiService {
       }))
       const meta = selected.meta
       return {
-        kind: 'page' as const, pageId: meta.pageId, title: meta.title, path: page.path,
+        kind: 'page' as const, branch: resolved.branch, pageId: meta.pageId, title: meta.title, path: page.path,
         ...(meta.kind === undefined ? {} : { pageKind: meta.kind }), status: meta.status, aliases: meta.aliases,
         revision: selectedRevision, currentRevision: page.blob, isCurrent,
         body: slice, offset, totalChars: body.length, truncated, nextOffset: truncated ? offset + limit : null,
@@ -179,7 +184,8 @@ export class WikiService {
       }
     }
     if (snapshot.sources.has(ref) || snapshot.sourceErrors.has(ref) || ref.startsWith('src_')) {
-      return await this.readSource(repoId, snapshot, ref, input, signal)
+      const source = await this.readSource(repoId, snapshot, ref, input, signal)
+      return { ...source, branch: resolved.branch }
     }
     throw new WikiError('WIKI_PAGE_NOT_FOUND', `page or source not found: ${ref}`)
   }
@@ -190,12 +196,13 @@ export class WikiService {
     if (pageId === '') throw new WikiError('WIKI_INVALID_INPUT', 'pageId is required')
     const limit = clampInteger(input.limit, 20, 1, 50, 'limit')
     const offset = clampInteger(input.offset, 0, 0, 1_000_000, 'offset')
-    const record = await this.manager.requireRecord(repoId)
-    const snapshot = await loadSnapshot(this.manager, repoId, undefined, signal)
+    const resolved = await resolveBranch(this.manager, repoId, input.branch, signal)
+    const record = resolved.record
+    const snapshot = await loadSnapshot(this.manager, repoId, resolved.head, signal)
     const page = snapshot.byId.get(pageId)
     if (page === undefined) throw new WikiError('WIKI_PAGE_NOT_FOUND', `page not found: ${pageId}`)
     const cwd = record.localPath
-    const logResult = await runGit(['log', '--format=%H', '--', page.path], { cwd, ...(signal === undefined ? {} : { signal }) })
+    const logResult = await runGit(['log', '--format=%H', snapshot.head, '--', page.path], { cwd, ...(signal === undefined ? {} : { signal }) })
     const commits = logResult.stdout.toString('utf8').split('\n').map(line => line.trim()).filter(line => line !== '')
     const slice = commits.slice(offset, offset + limit)
     const versions = []
@@ -220,12 +227,13 @@ export class WikiService {
         isCurrent: commit === snapshot.head,
       })
     }
-    return { repoId, pageId, path: page.path, versions, total: commits.length, offset, limit, hasMore: offset + limit < commits.length }
+    return { repoId, branch: resolved.branch, pageId, path: page.path, versions, total: commits.length, offset, limit, hasMore: offset + limit < commits.length }
   }
 
   /** Structural lint plus read-only advisory candidates. Never edits pages. */
-  async lint(repoId: string, signal?: AbortSignal) {
-    const snapshot = await loadSnapshot(this.manager, repoId, undefined, signal)
+  async lint(repoId: string, branch?: unknown, signal?: AbortSignal) {
+    const resolved = await resolveBranch(this.manager, repoId, branch, signal)
+    const snapshot = await loadSnapshot(this.manager, repoId, resolved.head, signal)
     const issues: { code: string; severity: 'error' | 'warning' | 'info'; pageId?: string; path?: string; message: string }[] = []
     const aliasOwners = new Map<string, { pageId: string; path: string }[]>()
     const indexPage = snapshot.byPath.get('wiki/index.md')
@@ -264,7 +272,7 @@ export class WikiService {
     }
     let indexInspection: Awaited<ReturnType<SearchService['inspectCache']>> | undefined
     try {
-      indexInspection = await this.searchService.inspectCache(repoId)
+      indexInspection = await this.searchService.inspectCache(repoId, resolved.branch)
       if (!indexInspection.exists) issues.push({ code: 'fts_missing', severity: 'warning', message: 'search cache is missing and will be rebuilt on the next search' })
       else if (indexInspection.error !== undefined) issues.push({ code: 'cache_corrupt', severity: 'warning', message: `search cache is unreadable: ${indexInspection.error}` })
       else if (!indexInspection.fresh) issues.push({ code: 'cache_stale', severity: 'warning', message: 'search cache is stale and will be rebuilt on the next search' })
@@ -289,7 +297,8 @@ export class WikiService {
     const counts: Record<string, number> = {}
     for (const issue of issues) counts[issue.code] = (counts[issue.code] ?? 0) + 1
     return {
-      repoId, head: snapshot.head, ok: issues.every(issue => issue.severity !== 'error'),
+      repoId, branch: resolved.branch, head: snapshot.head,
+      availableBranches: [...resolved.availableBranches], ok: issues.every(issue => issue.severity !== 'error'),
       issues, advisory, counts,
       index: indexInspection === undefined ? null : { exists: indexInspection.exists, fresh: indexInspection.fresh, pages: indexInspection.pages, builtAt: indexInspection.builtAt },
       pageCount: snapshot.pages.length, sourceCount: snapshot.sources.size,

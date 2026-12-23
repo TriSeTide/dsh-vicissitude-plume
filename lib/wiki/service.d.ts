@@ -10,11 +10,13 @@ export interface ReadInput {
     readonly revision?: unknown;
     readonly offset?: unknown;
     readonly limit?: unknown;
+    readonly branch?: unknown;
 }
 export interface HistoryInput {
     readonly pageId?: unknown;
     readonly limit?: unknown;
     readonly offset?: unknown;
+    readonly branch?: unknown;
 }
 export interface PageSummary {
     readonly pageId: string;
@@ -32,26 +34,17 @@ export declare class WikiService {
     private readonly searchService;
     constructor(manager: RepoManager, searchService: SearchService);
     search(repoId: string, input: SearchInput, signal?: AbortSignal): Promise<SearchResponse>;
-    listPages(repoId: string, includeArchived?: boolean): Promise<{
+    listPages(repoId: string, includeArchived?: boolean, branch?: unknown, signal?: AbortSignal): Promise<{
         repoId: string;
+        branch: string;
         head: string;
+        availableBranches: string[];
         pages: PageSummary[];
     }>;
     private readPageAtRevision;
     private readSource;
     /** Read a page or a source by id, with bounded body slicing and optional old revision. */
     read(repoId: string, input: ReadInput, signal?: AbortSignal): Promise<{
-        offset: number;
-        totalChars: number;
-        truncated: boolean;
-        nextOffset: number | null;
-        content?: string;
-        kind: "source";
-        sourceId: string;
-        source: Record<string, unknown>;
-        rawPath: string | null;
-        rawAvailable: boolean;
-    } | {
         status: import("./pages.ts").PageStatus;
         aliases: readonly string[];
         revision: string;
@@ -83,13 +76,27 @@ export declare class WikiService {
         }[];
         pageKind?: string;
         kind: "page";
+        branch: string;
         pageId: string;
         title: string;
         path: string;
+    } | {
+        branch: string;
+        offset: number;
+        totalChars: number;
+        truncated: boolean;
+        nextOffset: number | null;
+        content?: string;
+        kind: "source";
+        sourceId: string;
+        source: Record<string, unknown>;
+        rawPath: string | null;
+        rawAvailable: boolean;
     }>;
     /** Return the Git commit chain of one page with diff summaries and old revisions. */
     history(repoId: string, input: HistoryInput, signal?: AbortSignal): Promise<{
         repoId: string;
+        branch: string;
         pageId: string;
         path: string;
         versions: {
@@ -111,9 +118,11 @@ export declare class WikiService {
         hasMore: boolean;
     }>;
     /** Structural lint plus read-only advisory candidates. Never edits pages. */
-    lint(repoId: string, signal?: AbortSignal): Promise<{
+    lint(repoId: string, branch?: unknown, signal?: AbortSignal): Promise<{
         repoId: string;
+        branch: string;
         head: string;
+        availableBranches: string[];
         ok: boolean;
         issues: {
             code: string;

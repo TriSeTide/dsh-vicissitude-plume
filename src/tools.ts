@@ -1,6 +1,9 @@
 /**
  * The five ordinary global Wiki tools. Every tool resolves the calling
  * Session at step start through its pinned binding; only wiki_commit writes.
+ * All five accept an optional `branch`; omitted means the repository's
+ * default branch. wiki_commit accepts `createBranch` to create a new branch
+ * from the default branch HEAD (never automatic).
  * @module @trisetide/vicissitude-plume/tools
  */
 
@@ -11,6 +14,11 @@ import type { VicissitudePlumeService } from './service.ts'
 const OUTPUT = {
   schema: { type: 'json' as const },
   render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }],
+}
+
+const BRANCH_PARAMETER = {
+  type: 'string' as const,
+  description: 'Optional target local branch name. Omit to use the repository default branch. Reads use this branch\'s HEAD snapshot; branch names are validated with git check-ref-format and can never be a revision.',
 }
 
 const OPERATION_OBJECT = {
@@ -26,7 +34,7 @@ const OPERATION_OBJECT = {
     path: { type: 'string' as const, description: 'Required for create: path under wiki/ ending in .md.' },
     body: { type: 'string' as const, description: 'Full Markdown body for create/revise.' },
     aliases: { type: 'array' as const, items: { type: 'string' as const }, description: 'Aliases unique across the repository.' },
-    sourceRefs: { type: 'array' as const, items: { type: 'string' as const }, description: 'Source IDs under sources/ that must exist at HEAD.' },
+    sourceRefs: { type: 'array' as const, items: { type: 'string' as const }, description: 'Source IDs under sources/ that must exist at the target branch HEAD.' },
   },
 }
 
@@ -44,9 +52,10 @@ export function defineWikiTools(service: VicissitudePlumeService): ToolDefinitio
     defineTool({
       name: 'wiki_search',
       host: 'independent',
-      description: 'Search the current Session\'s selected Wiki repository for candidate pages. Returns pageId, title, revision, short snippet, and match reason only; it never returns whole pages or composes answers. Read candidates with wiki_read.',
+      description: 'Search one branch of the current Session\'s selected Wiki repository for candidate pages. Pass branch to choose a local branch; omit it for the repository default branch. Returns pageId, branch, head, title, revision, short snippet, and match reason only; it never returns whole pages or composes answers. Read candidates with wiki_read.',
       parameters: {
         query: { type: 'string', required: true, description: 'Words or phrase to find in titles, aliases, and page bodies.' },
+        branch: BRANCH_PARAMETER,
         kind: { type: 'string', description: 'Optional open kind label filter.' },
         includeArchived: { type: 'boolean', description: 'Include archived pages when true (default false).' },
         limit: { type: 'number', description: 'Maximum candidates to return, 1-50 (default 10).' },
@@ -58,6 +67,7 @@ export function defineWikiTools(service: VicissitudePlumeService): ToolDefinitio
         exec.signal.throwIfAborted()
         return await service.toolSearch(sessionOf(exec), hasToolStep(exec), {
           query: args.query,
+          ...(args.branch === undefined ? {} : { branch: args.branch }),
           ...(args.kind === undefined ? {} : { kind: args.kind }),
           ...(args.includeArchived === undefined ? {} : { includeArchived: args.includeArchived }),
           ...(args.limit === undefined ? {} : { limit: args.limit }),
@@ -69,9 +79,10 @@ export function defineWikiTools(service: VicissitudePlumeService): ToolDefinitio
     defineTool({
       name: 'wiki_read',
       host: 'independent',
-      description: 'Read a Wiki page (Markdown body, current revision, links/backlinks, source references) or a source record with its raw snapshot by pageId/sourceId. Supports old commit or blob revisions and bounded continuation by offset/limit. Read-only.',
+      description: 'Read a Wiki page or source record from one branch (default: the repository default branch): Markdown body, current revision, links/backlinks, source references, and optional raw snapshot. Pass branch to read another local branch\'s HEAD; if revision is also given it keeps its old commit/blob reading semantics within that branch context. Bounded continuation by offset/limit. Read-only.',
       parameters: {
         ref: { type: 'string', required: true, description: 'pageId or sourceId to read.' },
+        branch: BRANCH_PARAMETER,
         revision: { type: 'string', description: 'Optional older Git commit or blob OID of the page.' },
         offset: { type: 'number', description: 'Character offset into the body/content (default 0).' },
         limit: { type: 'number', description: 'Maximum characters to return, 1-40000 (default 12000).' },
@@ -81,6 +92,7 @@ export function defineWikiTools(service: VicissitudePlumeService): ToolDefinitio
         exec.signal.throwIfAborted()
         return await service.toolRead(sessionOf(exec), hasToolStep(exec), {
           ref: args.ref,
+          ...(args.branch === undefined ? {} : { branch: args.branch }),
           ...(args.revision === undefined ? {} : { revision: args.revision }),
           ...(args.offset === undefined ? {} : { offset: args.offset }),
           ...(args.limit === undefined ? {} : { limit: args.limit }),
@@ -90,11 +102,13 @@ export function defineWikiTools(service: VicissitudePlumeService): ToolDefinitio
     defineTool({
       name: 'wiki_commit',
       host: 'independent',
-      description: 'Commit a non-empty batch of Wiki page operations (create, revise, archive, restore) as exactly one Git commit. The only write tool. Every revised/archived/restored page needs its current blob baseRevision; a stale revision rejects the whole batch. Same idempotencyKey retries return the original commit.',
+      description: 'Commit a non-empty batch of Wiki page operations (create, revise, archive, restore) as exactly one Git commit on the target branch. Pass branch to choose a local branch; omit it for the repository default branch. Branches are never created automatically: when branch does not exist, the call fails with the available branch list unless createBranch is true together with an explicit branch; createBranch then creates that missing branch from the default branch HEAD and commits (an already existing branch with createBranch true is an error). The only write tool. Every revised/archived/restored page needs its current blob baseRevision; a stale revision rejects the whole batch. Same idempotencyKey retries return the original commit.',
       parameters: {
         idempotencyKey: { type: 'string', required: true, description: 'Caller-generated stable key for this logical commit; reuse it on retry.' },
         operations: { type: 'array', required: true, items: OPERATION_OBJECT, description: 'Non-empty batch; at most one operation per page.' },
         note: { type: 'string', description: 'Optional single-line change note stored in the commit message.' },
+        branch: BRANCH_PARAMETER,
+        createBranch: { type: 'boolean', description: 'When true, create the explicitly named branch from the default branch HEAD and commit to it. Requires branch and fails if that branch already exists; default false/omitted never auto-creates.' },
       },
       output: OUTPUT,
       execute: async (args, exec) => {
@@ -103,15 +117,18 @@ export function defineWikiTools(service: VicissitudePlumeService): ToolDefinitio
           idempotencyKey: args.idempotencyKey,
           operations: args.operations,
           ...(args.note === undefined ? {} : { note: args.note }),
+          ...(args.branch === undefined ? {} : { branch: args.branch }),
+          ...(args.createBranch === undefined ? {} : { createBranch: args.createBranch }),
         }, exec.signal) as never
       },
     }),
     defineTool({
       name: 'wiki_history',
       host: 'independent',
-      description: 'List the Git change chain of one Wiki page by pageId: commit, previous/current blob revision, time, author Session, subject, and unified diff. Paginated by offset/limit; read old bodies with wiki_read using the revision. Read-only.',
+      description: 'List the Git change chain of one Wiki page on one branch (default: the repository default branch): commit, previous/current blob revision, time, author Session, subject, and unified diff. Pass branch to inspect another local branch\'s history. Paginated by offset/limit; read old bodies with wiki_read using the revision. Read-only.',
       parameters: {
         pageId: { type: 'string', required: true, description: 'The pageId whose history to read.' },
+        branch: BRANCH_PARAMETER,
         limit: { type: 'number', description: 'Maximum versions to return, 1-50 (default 20).' },
         offset: { type: 'number', description: 'Version offset for pagination (default 0).' },
       },
@@ -120,6 +137,7 @@ export function defineWikiTools(service: VicissitudePlumeService): ToolDefinitio
         exec.signal.throwIfAborted()
         return await service.toolHistory(sessionOf(exec), hasToolStep(exec), {
           pageId: args.pageId,
+          ...(args.branch === undefined ? {} : { branch: args.branch }),
           ...(args.limit === undefined ? {} : { limit: args.limit }),
           ...(args.offset === undefined ? {} : { offset: args.offset }),
         }, exec.signal) as never
@@ -128,12 +146,16 @@ export function defineWikiTools(service: VicissitudePlumeService): ToolDefinitio
     defineTool({
       name: 'wiki_lint',
       host: 'independent',
-      description: 'Report structural Wiki issues in the selected repository: dangling/invalid links, missing sources, duplicate aliases, index omissions, and stale/missing search cache. Also returns read-only advisory candidates. Never edits pages.',
-      parameters: {},
+      description: 'Report structural Wiki issues on one branch (default: the repository default branch): dangling/invalid links, missing sources, duplicate aliases, index omissions, and stale/missing search cache. Pass branch to lint another local branch. Always includes the target branch, head and availableBranches so other branches can be discovered; also returns read-only advisory candidates. Never edits pages.',
+      parameters: {
+        branch: BRANCH_PARAMETER,
+      },
       output: OUTPUT,
-      execute: async (_args, exec) => {
+      execute: async (args, exec) => {
         exec.signal.throwIfAborted()
-        return await service.toolLint(sessionOf(exec), hasToolStep(exec), exec.signal) as never
+        return await service.toolLint(sessionOf(exec), hasToolStep(exec), {
+          ...(args.branch === undefined ? {} : { branch: args.branch }),
+        }, exec.signal) as never
       },
     }),
   ]

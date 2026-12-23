@@ -21,6 +21,7 @@ export interface RepoView {
   readonly kind: 'local' | 'remote'
   readonly location: string
   readonly localPath: string
+  /** Default branch used when a tool/browser request omits `branch`. */
   readonly branch: string
   readonly credentialRef: string | null
   readonly autoPush: boolean
@@ -29,9 +30,12 @@ export interface RepoView {
   readonly updatedAt: string
   readonly recovery?: string | null
   readonly sync: SyncState
+  /** Per-branch sync state for non-default branches (default branch uses `sync`). */
+  readonly branchSync: Readonly<Record<string, SyncState>>
   readonly locationDisplay: string
   readonly initialized: boolean
   readonly currentBranch: string | null
+  readonly availableBranches: readonly string[]
   readonly head: string | null
   readonly dirty: boolean
   readonly ready: boolean
@@ -79,14 +83,14 @@ export interface SearchItem {
   readonly snippet: string; readonly matches: readonly string[]; readonly score: number
 }
 export interface SearchResponse {
-  readonly repoId: string; readonly head: string; readonly query: string; readonly items: readonly SearchItem[];
+  readonly repoId: string; readonly branch: string; readonly head: string; readonly query: string; readonly items: readonly SearchItem[];
   readonly total: number; readonly index: { readonly status: 'fresh' | 'rebuilt' }
 }
 export interface PageLink { readonly pageId: string; readonly label: string; readonly exists: boolean; readonly title: string | null; readonly status: string | null }
 export interface Backlink { readonly pageId: string; readonly title: string; readonly path: string; readonly label: string }
 export interface SourceRef { readonly sourceId: string; readonly available: boolean; readonly rawPath: string | null }
 export interface PageRead {
-  readonly kind: 'page'; readonly pageId: string; readonly title: string; readonly path: string;
+  readonly kind: 'page'; readonly branch: string; readonly pageId: string; readonly title: string; readonly path: string;
   readonly pageKind?: string | null; readonly status: string; readonly aliases: readonly string[];
   readonly revision: string; readonly currentRevision: string; readonly isCurrent: boolean;
   readonly body: string; readonly offset: number; readonly totalChars: number; readonly truncated: boolean;
@@ -94,7 +98,7 @@ export interface PageRead {
   readonly invalidLinks: readonly string[]; readonly sources: readonly SourceRef[]
 }
 export interface SourceRead {
-  readonly kind: 'source'; readonly sourceId: string; readonly source: Record<string, unknown>;
+  readonly kind: 'source'; readonly branch: string; readonly sourceId: string; readonly source: Record<string, unknown>;
   readonly rawPath: string | null; readonly rawAvailable: boolean; readonly content?: string;
   readonly offset: number; readonly totalChars: number; readonly truncated: boolean; readonly nextOffset: number | null
 }
@@ -105,18 +109,18 @@ export interface HistoryVersion {
   readonly actorSession: string | null; readonly subject: string; readonly diff: string; readonly isCurrent: boolean
 }
 export interface HistoryResult {
-  readonly repoId: string; readonly pageId: string; readonly path: string; readonly versions: readonly HistoryVersion[];
+  readonly repoId: string; readonly branch: string; readonly pageId: string; readonly path: string; readonly versions: readonly HistoryVersion[];
   readonly total: number; readonly offset: number; readonly limit: number; readonly hasMore: boolean
 }
 export interface LintIssue { readonly code: string; readonly severity: 'error' | 'warning' | 'info'; readonly pageId?: string; readonly path?: string; readonly message: string }
 export interface LintAdvisory { readonly code: string; readonly pageId?: string; readonly path?: string; readonly message: string }
 export interface LintResult {
-  readonly repoId: string; readonly head: string; readonly ok: boolean; readonly issues: readonly LintIssue[];
+  readonly repoId: string; readonly branch: string; readonly head: string; readonly availableBranches: readonly string[]; readonly ok: boolean; readonly issues: readonly LintIssue[];
   readonly advisory: readonly LintAdvisory[]; readonly counts: Record<string, number>;
   readonly index: { readonly exists: boolean; readonly fresh: boolean; readonly pages: number; readonly builtAt: string | null } | null;
   readonly pageCount: number; readonly sourceCount: number
 }
-export interface BrowseResult { readonly repoId: string; readonly head: string; readonly pages: readonly PageSummary[] }
+export interface BrowseResult { readonly repoId: string; readonly branch: string; readonly head: string; readonly availableBranches: readonly string[]; readonly pages: readonly PageSummary[] }
 
 export interface RepositoryInputDraft {
   readonly name: string; readonly location: string; readonly branch?: string;
@@ -128,7 +132,7 @@ export interface RepositoryPatchDraft {
 export interface CredentialDraft { readonly name: string; readonly type: 'https' | 'ssh'; readonly username?: string | null; readonly host?: string | null }
 
 export class VicissitudePlumeRemoteError extends Error {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly details: Readonly<Record<string, unknown>> = {}) {
     super(message)
     this.name = 'VicissitudePlumeRemoteError'
   }
@@ -154,7 +158,18 @@ function recordOf(value: unknown): Record<string, unknown> {
 export function normalizeSnapshot(value: unknown): HostSnapshot {
   const raw = recordOf(value)
   return {
-    repos: Array.isArray(raw['repos']) ? raw['repos'] as RepoView[] : [],
+    repos: Array.isArray(raw['repos']) ? raw['repos'].map((entry): RepoView => {
+      const repo = recordOf(entry)
+      return {
+        ...(entry as RepoView),
+        availableBranches: Array.isArray(repo['availableBranches'])
+          ? (repo['availableBranches'] as unknown[]).filter((item): item is string => typeof item === 'string')
+          : [],
+        branchSync: typeof repo['branchSync'] === 'object' && repo['branchSync'] !== null && !Array.isArray(repo['branchSync'])
+          ? repo['branchSync'] as Record<string, SyncState>
+          : {},
+      }
+    }) : [],
     credentials: Array.isArray(raw['credentials'])
       ? (raw['credentials'] as CredentialView[]).map(entry => ({
           ...entry,
@@ -180,7 +195,7 @@ export interface VicissitudePlumeApi {
   addRepo(input: RepositoryInputDraft, signal: AbortSignal): Promise<HostSnapshot>
   updateRepo(repoId: string, patch: RepositoryPatchDraft, signal: AbortSignal): Promise<HostSnapshot>
   deleteRepo(repoId: string, signal: AbortSignal): Promise<HostSnapshot>
-  retrySync(repoId: string, signal: AbortSignal): Promise<HostSnapshot>
+  retrySync(repoId: string, signal: AbortSignal, branch?: string): Promise<HostSnapshot>
   repairRepo(repoId: string, signal: AbortSignal): Promise<HostSnapshot>
   testConnection(location: string, credentialRef: string | null, signal: AbortSignal): Promise<ConnectionTestResult>
   testRepo(repoId: string, signal: AbortSignal): Promise<ConnectionTestResult>
@@ -192,18 +207,23 @@ export interface VicissitudePlumeApi {
   loginCredential(credentialId: string, signal: AbortSignal): Promise<CredentialLoginResult>
   getSessionRepo(sessionId: string, signal: AbortSignal): Promise<PickerSnapshot>
   setSessionRepo(sessionId: string, repoId: string | null, signal: AbortSignal): Promise<PickerSnapshot>
-  browse(repoId: string, includeArchived: boolean, signal: AbortSignal): Promise<BrowseResult>
-  search(input: { repoId: string; query: string; kind?: string; includeArchived?: boolean; limit?: number }, signal: AbortSignal): Promise<SearchResponse>
-  read(input: { repoId: string; ref: string; revision?: string; offset?: number; limit?: number }, signal: AbortSignal): Promise<ReadResult>
-  history(input: { repoId: string; pageId: string; limit?: number; offset?: number }, signal: AbortSignal): Promise<HistoryResult>
-  lint(repoId: string, signal: AbortSignal): Promise<LintResult>
+  browse(input: { repoId: string; includeArchived?: boolean; branch?: string }, signal: AbortSignal): Promise<BrowseResult>
+  search(input: { repoId: string; query: string; kind?: string; includeArchived?: boolean; limit?: number; after?: string; before?: string; branch?: string }, signal: AbortSignal): Promise<SearchResponse>
+  read(input: { repoId: string; ref: string; revision?: string; offset?: number; limit?: number; branch?: string }, signal: AbortSignal): Promise<ReadResult>
+  history(input: { repoId: string; pageId: string; limit?: number; offset?: number; branch?: string }, signal: AbortSignal): Promise<HistoryResult>
+  lint(input: { repoId: string; branch?: string }, signal: AbortSignal): Promise<LintResult>
 }
 
 export function createVicissitudePlumeApi(rpc: Pick<ClientConnectionRpc, 'call'>): VicissitudePlumeApi {
   async function invoke(endpoint: string, args: object, signal: AbortSignal): Promise<unknown> {
     const result = await rpc.call('/api', endpoint, { args }, signal)
     signal.throwIfAborted()
-    if (!result.ok) throw new VicissitudePlumeRemoteError(result.error.code, result.error.message)
+    if (!result.ok) {
+      const details = typeof result.error.details === 'object' && result.error.details !== null
+        ? result.error.details as Record<string, unknown>
+        : {}
+      throw new VicissitudePlumeRemoteError(result.error.code, result.error.message, details)
+    }
     return result.value
   }
   const snapshot = async (endpoint: string, args: object, signal: AbortSignal): Promise<HostSnapshot> =>
@@ -213,7 +233,7 @@ export function createVicissitudePlumeApi(rpc: Pick<ClientConnectionRpc, 'call'>
     addRepo: async (input, signal) => snapshot(ENDPOINTS.addRepo, { input }, signal),
     updateRepo: async (repoId, patch, signal) => snapshot(ENDPOINTS.updateRepo, { input: { repoId, patch } }, signal),
     deleteRepo: async (repoId, signal) => snapshot(ENDPOINTS.deleteRepo, { repoId }, signal),
-    retrySync: async (repoId, signal) => snapshot(ENDPOINTS.retrySync, { repoId }, signal),
+    retrySync: async (repoId, signal, branch) => snapshot(ENDPOINTS.retrySync, branch === undefined ? { repoId } : { repoId, branch }, signal),
     repairRepo: async (repoId, signal) => snapshot(ENDPOINTS.repairRepo, { repoId }, signal),
     testConnection: async (location, credentialRef, signal) => await invoke(ENDPOINTS.testConnection, { input: { location, credentialRef } }, signal) as ConnectionTestResult,
     testRepo: async (repoId, signal) => await invoke(ENDPOINTS.testRepo, { repoId }, signal) as ConnectionTestResult,
@@ -233,14 +253,20 @@ export function createVicissitudePlumeApi(rpc: Pick<ClientConnectionRpc, 'call'>
     },
     getSessionRepo: async (sessionId, signal) => normalizePicker(await invoke(ENDPOINTS.getSessionRepo, { sessionId }, signal)),
     setSessionRepo: async (sessionId, repoId, signal) => normalizePicker(await invoke(ENDPOINTS.setSessionRepo, { input: { sessionId, repoId } }, signal)),
-    browse: async (repoId, includeArchived, signal) => {
-      const raw = recordOf(await invoke(ENDPOINTS.browse, { input: { repoId, includeArchived } }, signal))
-      return { repoId, head: typeof raw['head'] === 'string' ? raw['head'] : '', pages: Array.isArray(raw['pages']) ? raw['pages'] as PageSummary[] : [] }
+    browse: async (input, signal) => {
+      const raw = recordOf(await invoke(ENDPOINTS.browse, { input }, signal))
+      return {
+        repoId: input.repoId,
+        branch: typeof raw['branch'] === 'string' ? raw['branch'] : (input.branch ?? ''),
+        head: typeof raw['head'] === 'string' ? raw['head'] : '',
+        availableBranches: Array.isArray(raw['availableBranches']) ? raw['availableBranches'] as string[] : [],
+        pages: Array.isArray(raw['pages']) ? raw['pages'] as PageSummary[] : [],
+      }
     },
     search: async (input, signal) => await invoke(ENDPOINTS.browserSearch, { input }, signal) as SearchResponse,
     read: async (input, signal) => await invoke(ENDPOINTS.browserRead, { input }, signal) as ReadResult,
     history: async (input, signal) => await invoke(ENDPOINTS.browserHistory, { input }, signal) as HistoryResult,
-    lint: async (repoId, signal) => await invoke(ENDPOINTS.browserLint, { input: { repoId } }, signal) as LintResult,
+    lint: async (input, signal) => await invoke(ENDPOINTS.browserLint, { input }, signal) as LintResult,
   }
 }
 
