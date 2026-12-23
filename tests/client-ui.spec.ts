@@ -94,6 +94,16 @@ function fieldInput(container: HTMLElement, label: string): HTMLInputElement {
   return input
 }
 
+function dialogOf(container: HTMLElement): HTMLElement | null {
+  return container.querySelector<HTMLElement>('[role="dialog"]')
+}
+
+function dialogHeading(container: HTMLElement): string | undefined {
+  const dialog = dialogOf(container)
+  const id = dialog?.getAttribute('aria-labelledby')
+  return id ? document.getElementById(id)?.textContent ?? undefined : undefined
+}
+
 async function renderSettings(api: VicissitudePlumeApi): Promise<HTMLElement> {
   const container = await mount(createElement(SettingsPage, { api, t: tOf(zh) } as never))
   await waitFor(() => container.querySelector('h2')?.textContent === zh.title)
@@ -188,16 +198,17 @@ describe('credential token guide', () => {
 
     expect(container.textContent).toContain(zh.actionFailed)
     expect(container.textContent).toContain('credential store is unavailable (vicissitudePlume/WIKI_CREDENTIAL_STORE_UNAVAILABLE)')
-    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    expect(dialogHeading(container)).toBe(zh.addCredential)
+    expect(dialogOf(container)?.textContent).toContain('credential store is unavailable')
     expect(fieldInput(container, zh.credentialName).value).toBe('Internal HTTPS')
     expect(fieldInput(container, zh.credentialUsername).value).toBe('alice')
 
     fail = false
     await click(buttonsNamed(container, zh.save)[0]!)
-    await waitFor(() => container.querySelector('[role="dialog"]') !== null)
+    await waitFor(() => dialogHeading(container) === zh.credentialGuideTitle)
     expect(container.textContent).toContain(zh.credentialAdded)
     expect(container.textContent).toContain('Internal HTTPS')
-    expect(container.querySelector('[role="dialog"]')?.getAttribute('aria-modal')).toBe('true')
+    expect(dialogOf(container)?.getAttribute('aria-modal')).toBe('true')
   })
 })
 
@@ -228,7 +239,7 @@ describe('repository save loading feedback', () => {
     })
     const container = await renderSettings(api)
     await click(buttonsNamed(container, zh.addRepo)[0]!)
-    expect(container.querySelector('h4')?.textContent).toBe(zh.addRepoTitle)
+    expect(dialogHeading(container)).toBe(zh.addRepoTitle)
     await typeInto(fieldInput(container, zh.name), 'Slow wiki')
     await typeInto(fieldInput(container, zh.location), 'D:\\wikis\\slow')
 
@@ -244,7 +255,7 @@ describe('repository save loading feedback', () => {
     const status = container.querySelector('[role="status"]')
     expect(status?.getAttribute('aria-live')).toBe('polite')
     expect(status?.textContent).toContain(zh.repoSavingHint)
-    expect(container.querySelector('h4')?.textContent).toBe(zh.addRepoTitle)
+    expect(dialogHeading(container)).toBe(zh.addRepoTitle)
     expect(fieldInput(container, zh.name).value).toBe('Slow wiki')
 
     await act(async () => { pending.resolve(emptySnapshot); await pending.promise })
@@ -278,7 +289,7 @@ describe('repository save loading feedback', () => {
     expect(save.textContent).toBe(zh.save)
     expect(container.querySelector('.vicissitude-plume-spinner')).toBeNull()
     expect(container.querySelector('[role="status"]')?.textContent ?? '').toBe('')
-    expect(container.querySelector('h4')?.textContent).toBe(zh.addRepoTitle)
+    expect(dialogHeading(container)).toBe(zh.addRepoTitle)
     expect(fieldInput(container, zh.name).value).toBe('Keep me')
     expect(fieldInput(container, zh.location).value).toBe('D:\\wikis\\keep')
   })
@@ -292,7 +303,7 @@ describe('repository save loading feedback', () => {
     })
     const container = await renderSettings(api)
     await click(buttonsNamed(container, zh.editRepo)[0]!)
-    expect(container.querySelector('h4')?.textContent).toBe(zh.editRepoTitle)
+    expect(dialogHeading(container)).toBe(zh.editRepoTitle)
     await typeInto(fieldInput(container, zh.name), 'Renamed Wiki')
     await click(buttonsNamed(container, zh.save)[0]!)
     expect(updatedId).toBe('repo_1')
@@ -617,7 +628,8 @@ describe('system Git credential-helper sign-in flow', () => {
     await typeInto(fieldInput(container, zh.credentialName), 'No host HTTPS')
     await typeInto(fieldInput(container, zh.credentialUsername), 'alice')
     await click(buttonsNamed(container, zh.save)[0]!)
-    await waitFor(() => container.querySelector('[role="dialog"]') !== null)
+    await waitFor(() => dialogHeading(container) === zh.credentialGuideTitle)
+    expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(1)
     expect(loginCalls).toBe(0)
     expect(container.textContent).toContain(zh.credentialGuideTitle)
   })
@@ -671,5 +683,126 @@ describe('credential username requirement', () => {
     await click(buttonsNamed(container, zh.save)[0]!)
     await waitFor(() => addCalls === 1)
     expect(added).toEqual({ type: 'ssh', username: null })
+  })
+})
+
+describe('modal repository and credential forms', () => {
+  it('opens add/edit forms as accessible dialogs, traps focus, closes with Escape or overlay and restores focus', async () => {
+    const api = stubApi({ state: async () => ({ ...emptySnapshot, repos: [existingRepo], credentials: [httpsCredential] }) })
+    const container = await renderSettings(api)
+    await waitFor(() => container.textContent?.includes(existingRepo.name) ?? false)
+    expect(dialogOf(container)).toBeNull()
+    expect(container.querySelectorAll('input').length).toBe(0)
+
+    const addRepoButton = buttonsNamed(container, zh.addRepo)[0]!
+    addRepoButton.focus()
+    await click(addRepoButton)
+    expect(dialogHeading(container)).toBe(zh.addRepoTitle)
+    expect(dialogOf(container)?.getAttribute('aria-modal')).toBe('true')
+    expect(dialogOf(container)?.getAttribute('aria-labelledby')).toBe('vicissitude-plume-repo-form-title')
+    expect(document.getElementById('vicissitude-plume-repo-form-title')?.textContent).toBe(zh.addRepoTitle)
+    expect(dialogOf(container)?.closest('section')).toBeNull()
+    expect(container.querySelector('h4')).toBeNull()
+    expect(document.activeElement).toBe(fieldInput(container, zh.name))
+
+    const dialog = dialogOf(container)!
+    dialog.focus()
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })) })
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })) })
+    expect(dialog.contains(document.activeElement)).toBe(true)
+
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(dialogOf(container)).toBeNull()
+    expect(document.activeElement).toBe(addRepoButton)
+
+    await click(addRepoButton)
+    const overlay = dialogOf(container)!.parentElement!
+    await act(async () => { overlay.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })) })
+    expect(dialogOf(container)).toBeNull()
+    expect(document.activeElement).toBe(addRepoButton)
+
+    const editRepoButton = buttonsNamed(container, zh.editRepo)[0]!
+    editRepoButton.focus()
+    await click(editRepoButton)
+    expect(dialogHeading(container)).toBe(zh.editRepoTitle)
+    expect(fieldInput(container, zh.name).value).toBe(existingRepo.name)
+    await click(buttonsNamed(dialogOf(container)!, zh.close)[0]!)
+    expect(dialogOf(container)).toBeNull()
+    expect(document.activeElement).toBe(editRepoButton)
+
+    const addCredentialButton = buttonsNamed(container, zh.addCredential)[0]!
+    addCredentialButton.focus()
+    await click(addCredentialButton)
+    expect(dialogHeading(container)).toBe(zh.addCredential)
+    expect(dialogOf(container)?.getAttribute('aria-labelledby')).toBe('vicissitude-plume-credential-form-title')
+    expect(document.activeElement).toBe(fieldInput(container, zh.credentialName))
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(dialogOf(container)).toBeNull()
+    expect(document.activeElement).toBe(addCredentialButton)
+
+    const credentialEditButtons = buttonsNamed(container, zh.editRepo)
+    expect(credentialEditButtons).toHaveLength(2)
+    const editCredentialButton = credentialEditButtons[1]!
+    editCredentialButton.focus()
+    await click(editCredentialButton)
+    expect(dialogHeading(container)).toBe(zh.editCredential)
+    expect(fieldInput(container, zh.credentialName).value).toBe(httpsCredential.name)
+  })
+
+  it('stays open while busy, shows test-connection feedback inside, and clears state on close or save failure', async () => {
+    const pending = deferred<HostSnapshot>()
+    let testResult = { ok: false, message: 'cannot reach remote' }
+    let failure: string | undefined
+    const api = stubApi({
+      state: async () => emptySnapshot,
+      testConnection: async () => testResult,
+      addRepo: async () => {
+        if (failure !== undefined) throw new VicissitudePlumeRemoteError('vicissitudePlume/WIKI_GIT_FAILED', failure)
+        return pending.promise
+      },
+    })
+    const container = await renderSettings(api)
+    await click(buttonsNamed(container, zh.addRepo)[0]!)
+    await typeInto(fieldInput(container, zh.name), 'Busy Wiki')
+    await typeInto(fieldInput(container, zh.location), 'https://example.test/x.git')
+
+    await click(buttonsNamed(dialogOf(container)!, zh.testConnection)[0]!)
+    await waitFor(() => dialogOf(container)?.textContent?.includes('cannot reach remote') ?? false)
+    expect(dialogOf(container)?.textContent).toContain(zh.testFail)
+    testResult = { ok: true, message: 'remote reachable (0 refs)' }
+    await click(buttonsNamed(dialogOf(container)!, zh.testConnection)[0]!)
+    await waitFor(() => dialogOf(container)?.textContent?.includes('remote reachable (0 refs)') ?? false)
+    expect(dialogOf(container)?.textContent).toContain(zh.testOk)
+
+    await click(buttonsNamed(dialogOf(container)!, zh.save)[0]!)
+    expect(dialogOf(container)?.getAttribute('aria-busy')).toBe('true')
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(dialogOf(container)).not.toBeNull()
+    await act(async () => { dialogOf(container)!.parentElement!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })) })
+    expect(dialogOf(container)).not.toBeNull()
+    expect(buttonsNamed(dialogOf(container)!, zh.close)[0]!.disabled).toBe(true)
+
+    await act(async () => { pending.resolve(emptySnapshot); await pending.promise })
+    await waitFor(() => dialogOf(container) === null)
+    expect(container.textContent).toContain(zh.addRepoDone)
+
+    await click(buttonsNamed(container, zh.addRepo)[0]!)
+    expect(fieldInput(container, zh.name).value).toBe('')
+    expect(fieldInput(container, zh.location).value).toBe('')
+    expect(dialogOf(container)?.textContent).not.toContain('remote reachable (0 refs)')
+
+    await typeInto(fieldInput(container, zh.name), 'Failing Wiki')
+    await typeInto(fieldInput(container, zh.location), 'https://example.test/fail.git')
+    failure = 'remote rejected the request'
+    await click(buttonsNamed(dialogOf(container)!, zh.save)[0]!)
+    await waitFor(() => dialogOf(container)?.textContent?.includes('remote rejected the request') ?? false)
+    expect(dialogHeading(container)).toBe(zh.addRepoTitle)
+    expect(dialogOf(container)?.querySelector('[role="alert"]')?.textContent).toContain('remote rejected the request')
+    expect(fieldInput(container, zh.name).value).toBe('Failing Wiki')
+    await click(buttonsNamed(dialogOf(container)!, zh.cancel)[0]!)
+    expect(dialogOf(container)).toBeNull()
+    await click(buttonsNamed(container, zh.addRepo)[0]!)
+    expect(fieldInput(container, zh.name).value).toBe('')
   })
 })

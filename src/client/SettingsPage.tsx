@@ -73,20 +73,34 @@ const GUIDE_STEP_KEYS: readonly VicissitudePlumeLocaleKey[] = [
   'credentialGuideStepUseToken',
 ]
 
-/** Accessible modal explaining how to obtain and store a Git access token. */
-function CredentialGuideDialog(props: { readonly t: SettingsPageProps['t']; readonly onClose: () => void }): ReactNode {
-  const { t, onClose } = props
+interface ModalDialogProps {
+  readonly t: SettingsPageProps['t']
+  readonly titleId: string
+  readonly title: string
+  readonly busy?: boolean
+  readonly width?: CSSProperties['width']
+  readonly onClose: () => void
+  readonly children: ReactNode
+}
+
+/** Accessible modal shell shared by the credential guide and the repository/credential forms. */
+function ModalDialog({ t, titleId, title, busy = false, width, onClose, children }: ModalDialogProps): ReactNode {
   const dialogRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef(onClose)
   closeRef.current = onClose
+  const busyRef = useRef(busy)
+  busyRef.current = busy
 
   useEffect(() => {
     const dialog = dialogRef.current
     if (dialog === null) return
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    dialog.focus()
+    const initial = dialog.querySelector<HTMLElement>('input:not([disabled]), select:not([disabled]), textarea:not([disabled])')
+    if (initial !== null) initial.focus()
+    else dialog.focus()
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
+        if (busyRef.current) return
         event.preventDefault()
         closeRef.current()
         return
@@ -119,21 +133,38 @@ function CredentialGuideDialog(props: { readonly t: SettingsPageProps['t']; read
     }
   }, [])
 
-  const titleId = 'vicissitude-plume-credential-guide-title'
   return (
-    <div style={styles.overlay} onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} style={styles.dialog}>
+    <div style={styles.overlay} onMouseDown={event => { if (event.target === event.currentTarget && !busyRef.current) closeRef.current() }}>
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-busy={busy ? true : undefined}
+        tabIndex={-1}
+        style={width === undefined ? styles.dialog : { ...styles.dialog, width }}
+      >
         <div style={styles.dialogHeader}>
-          <h2 id={titleId} style={styles.dialogTitle}>{t('credentialGuideTitle')}</h2>
-          <button type="button" style={buttonStyle()} onClick={onClose}>{t('close')}</button>
+          <h2 id={titleId} style={styles.dialogTitle}>{title}</h2>
+          <button type="button" style={buttonStyle()} disabled={busy} onClick={onClose}>{t('close')}</button>
         </div>
-        <p style={styles.muted}>{t('credentialGuideIntro')}</p>
-        <ol style={styles.steps}>
-          {GUIDE_STEP_KEYS.map(key => <li key={key}>{t(key)}</li>)}
-        </ol>
-        <p style={styles.muted}>{t('credentialGuideNote')}</p>
+        {children}
       </div>
     </div>
+  )
+}
+
+/** Accessible modal explaining how to obtain and store a Git access token. */
+function CredentialGuideDialog(props: { readonly t: SettingsPageProps['t']; readonly onClose: () => void }): ReactNode {
+  const { t, onClose } = props
+  return (
+    <ModalDialog t={t} titleId="vicissitude-plume-credential-guide-title" title={t('credentialGuideTitle')} onClose={onClose}>
+      <p style={styles.muted}>{t('credentialGuideIntro')}</p>
+      <ol style={styles.steps}>
+        {GUIDE_STEP_KEYS.map(key => <li key={key}>{t(key)}</li>)}
+      </ol>
+      <p style={styles.muted}>{t('credentialGuideNote')}</p>
+    </ModalDialog>
   )
 }
 
@@ -289,16 +320,22 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
     setRepoForm(emptyRepoForm)
     setRepoTest(undefined)
   }
+  const closeRepoForm = (): void => {
+    setError(undefined)
+    resetRepoForm()
+  }
   const openAddRepo = (): void => {
     setRepoForm(emptyRepoForm)
     setEditingRepoId(null)
     setRepoTest(undefined)
+    setError(undefined)
     setShowRepoForm(true)
   }
   const openEditRepo = (repo: RepoView): void => {
     setRepoForm({ name: repo.name, location: repo.locationDisplay, branch: repo.branch, credentialRef: repo.credentialRef ?? '', autoPush: repo.autoPush })
     setEditingRepoId(repo.repoId)
     setRepoTest(undefined)
+    setError(undefined)
     setShowRepoForm(true)
   }
   const submitRepo = async (): Promise<void> => {
@@ -319,6 +356,22 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
     setShowCredentialForm(false)
     setEditingCredentialId(null)
     setCredentialForm(emptyCredentialForm)
+  }
+  const closeCredentialForm = (): void => {
+    setError(undefined)
+    resetCredentialForm()
+  }
+  const openAddCredential = (): void => {
+    setCredentialForm(emptyCredentialForm)
+    setEditingCredentialId(null)
+    setError(undefined)
+    setShowCredentialForm(true)
+  }
+  const openEditCredential = (cred: CredentialView): void => {
+    setCredentialForm({ name: cred.name, type: cred.type, username: cred.username ?? '', host: cred.host ?? '' })
+    setEditingCredentialId(cred.credentialId)
+    setError(undefined)
+    setShowCredentialForm(true)
   }
   const submitCredential = async (): Promise<void> => {
     if (busy !== undefined || loginBusyId !== null) return
@@ -362,7 +415,7 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
         <div><h2 style={styles.title}>{t('title')}</h2><p style={styles.muted}>{t('subtitle')}</p></div>
         <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={() => { void load() }}>{t('refresh')}</button>
       </div>
-      {error === undefined ? null : <div role="alert" style={styles.error}>{t('actionFailed')}: {error}</div>}
+      {error === undefined || showRepoForm || showCredentialForm ? null : <div role="alert" style={styles.error}>{t('actionFailed')}: {error}</div>}
       {loginBusyId === null ? null : (
         <div role="status" aria-live="polite" aria-busy="true" style={styles.notice}>
           <span style={styles.buttonBusy}><Spinner />{t('loginPending')}</span>
@@ -395,9 +448,69 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
             }}
           />
         ))}
-        {showRepoForm ? (
-          <div style={styles.card} aria-busy={busy === 'repo' ? true : undefined}>
-            <h4 style={styles.sectionTitle}>{editingRepoId === null ? t('addRepoTitle') : t('editRepoTitle')}</h4>
+      </section>
+      <section style={styles.panel}>
+        <div style={styles.row}>
+          <h3 style={styles.sectionTitle}>{t('credentialsTitle')}</h3>
+          <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={openAddCredential}>{t('addCredential')}</button>
+        </div>
+        <p style={styles.muted}>{t('secretHelp')}</p>
+        <p style={styles.muted}>
+          {t('credentialGuideHintLead')}
+          <a
+            href="#vicissitude-plume-credential-guide"
+            style={styles.link}
+            aria-haspopup="dialog"
+            onClick={event => { event.preventDefault(); setShowCredentialGuide(true) }}
+          >{t('credentialGuideLink')}</a>
+          {t('credentialGuideHintTail')}
+        </p>
+        {(snapshot?.credentials.length ?? 0) === 0 ? <p style={styles.empty}>{t('credentialsEmpty')}</p> : null}
+        {snapshot?.credentials.map((cred: CredentialView) => (
+          <div key={cred.credentialId} style={styles.card}>
+            <div style={styles.row}>
+              <strong>{cred.name}</strong><span style={styles.chip}>{cred.type === 'ssh' ? 'SSH' : 'HTTPS'}</span>
+              {cred.username !== null ? <span style={styles.chip}>{cred.username}</span> : null}
+              {cred.host !== null ? <span style={styles.chip} title={t('credentialHost')}>{cred.host}</span> : null}
+              <span style={styles.chip}>{cred.secretSet ? t('secretSet') : t('secretUnset')}</span>
+            </div>
+            <div style={styles.row}>
+              <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={() => { openEditCredential(cred) }}>{t('editRepo')}</button>
+              {cred.type === 'https' && cred.host !== null && cred.host !== '' ? (
+                <button
+                  type="button"
+                  style={buttonStyle()}
+                  disabled={credentialBusy}
+                  aria-busy={loginBusyId === cred.credentialId ? true : undefined}
+                  onClick={() => { void requestSystemLogin(cred) }}
+                >{loginBusyId === cred.credentialId ? t('loginPending') : t('systemLogin')}</button>
+              ) : null}
+              {cred.type === 'https' ? (
+                <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={() => { setSecretEditorId(cred.credentialId); setSecretValue('') }}>{t('setSecret')}</button>
+              ) : null}
+              {cred.secretSet ? <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={() => { void run('secret', () => api.clearCredentialSecret(cred.credentialId, new AbortController().signal), 'credentialUpdated') }}>{t('clearSecret')}</button> : null}
+              <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={() => { if (window.confirm(t('deleteCredentialConfirm'))) void run('delete-cred', () => api.deleteCredential(cred.credentialId, new AbortController().signal), 'credentialDeleted') }}>{t('delete')}</button>
+            </div>
+            {secretEditorId === cred.credentialId ? (
+              <div style={styles.row}>
+                <input style={{ ...inputStyle(), flex: '1 1 240px' }} type="password" autoComplete="off" placeholder={t('secretPlaceholder')} value={secretValue} onChange={event => setSecretValue(event.target.value)} />
+                <button type="button" style={buttonStyle()} disabled={credentialBusy || secretValue === ''} onClick={() => { void run('secret', () => api.setCredentialSecret(cred.credentialId, secretValue, new AbortController().signal), 'credentialUpdated').then((saved) => { if (saved !== undefined) { setSecretValue(''); setSecretEditorId(null) } }) }}>{t('save')}</button>
+                <button type="button" style={buttonStyle()} onClick={() => { setSecretEditorId(null); setSecretValue('') }}>{t('cancel')}</button>
+              </div>
+            ) : null}
+          </div>
+        ))}
+      </section>
+      {showRepoForm ? (
+        <ModalDialog
+          t={t}
+          titleId="vicissitude-plume-repo-form-title"
+          title={editingRepoId === null ? t('addRepoTitle') : t('editRepoTitle')}
+          busy={busy !== undefined}
+          width="min(720px, 100%)"
+          onClose={closeRepoForm}
+        >
+          {error === undefined ? null : <div role="alert" style={styles.error}>{t('actionFailed')}: {error}</div>}
             <div style={styles.row}>
               {field(t('name'), <input style={inputStyle()} value={repoForm.name} onChange={event => setRepoForm({ ...repoForm, name: event.target.value })} />)}
               {editingRepoId === null
@@ -424,7 +537,7 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
               >{busy === 'repo'
                 ? <span style={styles.buttonBusy}><Spinner />{t(editingRepoId === null ? 'savingNewRepo' : 'savingRepo')}</span>
                 : t('save')}</button>
-              <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={resetRepoForm}>{t('cancel')}</button>
+              <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={closeRepoForm}>{t('cancel')}</button>
               {editingRepoId === null ? (
                 <button type="button" style={buttonStyle()} disabled={busy !== undefined || repoForm.location.trim() === ''} aria-busy={busy === 'test' ? true : undefined} onClick={async () => {
                   setBusy('test')
@@ -443,63 +556,18 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
               ) : null}
             </div>
             {repoTest === undefined ? null : <div style={repoTest.ok ? styles.notice : styles.error}>{repoTest.ok ? t('testOk') : t('testFail')}: {repoTest.message}</div>}
-          </div>
-        ) : null}
-      </section>
-      <section style={styles.panel}>
-        <div style={styles.row}>
-          <h3 style={styles.sectionTitle}>{t('credentialsTitle')}</h3>
-          <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={() => { setCredentialForm(emptyCredentialForm); setEditingCredentialId(null); setShowCredentialForm(true) }}>{t('addCredential')}</button>
-        </div>
-        <p style={styles.muted}>{t('secretHelp')}</p>
-        <p style={styles.muted}>
-          {t('credentialGuideHintLead')}
-          <a
-            href="#vicissitude-plume-credential-guide"
-            style={styles.link}
-            aria-haspopup="dialog"
-            onClick={event => { event.preventDefault(); setShowCredentialGuide(true) }}
-          >{t('credentialGuideLink')}</a>
-          {t('credentialGuideHintTail')}
-        </p>
-        {(snapshot?.credentials.length ?? 0) === 0 ? <p style={styles.empty}>{t('credentialsEmpty')}</p> : null}
-        {snapshot?.credentials.map((cred: CredentialView) => (
-          <div key={cred.credentialId} style={styles.card}>
-            <div style={styles.row}>
-              <strong>{cred.name}</strong><span style={styles.chip}>{cred.type === 'ssh' ? 'SSH' : 'HTTPS'}</span>
-              {cred.username !== null ? <span style={styles.chip}>{cred.username}</span> : null}
-              {cred.host !== null ? <span style={styles.chip} title={t('credentialHost')}>{cred.host}</span> : null}
-              <span style={styles.chip}>{cred.secretSet ? t('secretSet') : t('secretUnset')}</span>
-            </div>
-            <div style={styles.row}>
-              <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={() => { setCredentialForm({ name: cred.name, type: cred.type, username: cred.username ?? '', host: cred.host ?? '' }); setEditingCredentialId(cred.credentialId); setShowCredentialForm(true) }}>{t('editRepo')}</button>
-              {cred.type === 'https' && cred.host !== null && cred.host !== '' ? (
-                <button
-                  type="button"
-                  style={buttonStyle()}
-                  disabled={credentialBusy}
-                  aria-busy={loginBusyId === cred.credentialId ? true : undefined}
-                  onClick={() => { void requestSystemLogin(cred) }}
-                >{loginBusyId === cred.credentialId ? t('loginPending') : t('systemLogin')}</button>
-              ) : null}
-              {cred.type === 'https' ? (
-                <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={() => { setSecretEditorId(cred.credentialId); setSecretValue('') }}>{t('setSecret')}</button>
-              ) : null}
-              {cred.secretSet ? <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={() => { void run('secret', () => api.clearCredentialSecret(cred.credentialId, new AbortController().signal), 'credentialUpdated') }}>{t('clearSecret')}</button> : null}
-              <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={() => { if (window.confirm(t('deleteCredentialConfirm'))) void run('delete-cred', () => api.deleteCredential(cred.credentialId, new AbortController().signal), 'credentialDeleted') }}>{t('delete')}</button>
-            </div>
-            {secretEditorId === cred.credentialId ? (
-              <div style={styles.row}>
-                <input style={{ ...inputStyle(), flex: '1 1 240px' }} type="password" autoComplete="off" placeholder={t('secretPlaceholder')} value={secretValue} onChange={event => setSecretValue(event.target.value)} />
-                <button type="button" style={buttonStyle()} disabled={credentialBusy || secretValue === ''} onClick={() => { void run('secret', () => api.setCredentialSecret(cred.credentialId, secretValue, new AbortController().signal), 'credentialUpdated').then((saved) => { if (saved !== undefined) { setSecretValue(''); setSecretEditorId(null) } }) }}>{t('save')}</button>
-                <button type="button" style={buttonStyle()} onClick={() => { setSecretEditorId(null); setSecretValue('') }}>{t('cancel')}</button>
-              </div>
-            ) : null}
-          </div>
-        ))}
-        {showCredentialForm ? (
-          <div style={styles.card}>
-            <h4 style={styles.sectionTitle}>{editingCredentialId === null ? t('addCredential') : t('editCredential')}</h4>
+        </ModalDialog>
+      ) : null}
+      {showCredentialForm ? (
+        <ModalDialog
+          t={t}
+          titleId="vicissitude-plume-credential-form-title"
+          title={editingCredentialId === null ? t('addCredential') : t('editCredential')}
+          busy={credentialBusy}
+          width="min(720px, 100%)"
+          onClose={closeCredentialForm}
+        >
+          {error === undefined ? null : <div role="alert" style={styles.error}>{t('actionFailed')}: {error}</div>}
             <div style={styles.row}>
               {field(t('credentialName'), <input style={inputStyle()} value={credentialForm.name} onChange={event => setCredentialForm({ ...credentialForm, name: event.target.value })} />)}
               {field(t('credentialType'), (
@@ -536,11 +604,10 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
             ) : null}
             <div style={styles.row}>
               <button type="button" style={buttonStyle()} disabled={credentialBusy || credentialForm.name.trim() === '' || (credentialForm.type === 'https' && credentialForm.username.trim() === '')} onClick={() => { void submitCredential() }}>{t('save')}</button>
-              <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={resetCredentialForm}>{t('cancel')}</button>
+              <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={closeCredentialForm}>{t('cancel')}</button>
             </div>
-          </div>
-        ) : null}
-      </section>
+        </ModalDialog>
+      ) : null}
       {showCredentialGuide ? <CredentialGuideDialog t={t} onClose={() => setShowCredentialGuide(false)} /> : null}
     </div>
   )
