@@ -1,6 +1,6 @@
 {
   "name": "@trisetide/vicissitude-plume",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Multi-repository LLM Wiki memory for DSH with branch-aware Git tools and a read-only browser",
   "license": "MIT",
   "type": "module",

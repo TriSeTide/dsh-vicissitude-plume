@@ -117,6 +117,10 @@ describe('wiki_commit atomicity, idempotency and versions (AC-06, AC-07)', () =>
     expect(head).not.toBe(initialHead)
     const failures: [Record<string, unknown>, string][] = [
       [{ idempotencyKey: 'bad-empty', operations: [] }, 'WIKI_INVALID_OPERATION'],
+      [{ idempotencyKey: 'bad-source-no-raw', operations: [{ op: 'createSource', sourceId: 'src_missing_raw', record: { rawPath: 'raw/missing.txt' } }] }, 'WIKI_SOURCE_UNAVAILABLE'],
+      [{ idempotencyKey: 'bad-source-raw-without-path', operations: [{ op: 'createSource', sourceId: 'src_missing_path', record: {}, rawContent: 'x' }] }, 'WIKI_INVALID_OPERATION'],
+      [{ idempotencyKey: 'bad-source-id', operations: [{ op: 'createSource', sourceId: '../bad', record: {} }] }, 'WIKI_INVALID_OPERATION'],
+      [{ idempotencyKey: 'bad-source-record', operations: [{ op: 'createSource', sourceId: 'src_bad_record', record: 'not-object' }] }, 'WIKI_INVALID_OPERATION'],
       [{ idempotencyKey: 'bad-link', operations: [{ op: 'create', title: 'X', path: 'wiki/x.md', body: '[[pg_missing|Missing]]' }] }, 'WIKI_INVALID_LINK'],
       [{ idempotencyKey: 'bad-alias', operations: [{ op: 'create', title: 'X', path: 'wiki/x.md', aliases: ['shared'], body: 'x' }] }, 'WIKI_ALIAS_CONFLICT'],
       [{ idempotencyKey: 'bad-source', operations: [{ op: 'create', title: 'X', path: 'wiki/x.md', sourceRefs: ['src_missing'], body: 'x' }] }, 'WIKI_SOURCE_UNAVAILABLE'],
@@ -251,5 +255,81 @@ describe('wiki_commit uses the repository Git identity', () => {
     expect(await git(localPath, ['rev-parse', 'HEAD'])).toBe(committed.changeSetId)
     expect(await git(localPath, ['log', '-1', '--format=%an|%ae|%cn|%ce']))
       .toBe('Local Wiki Author|local-wiki@example.com|Local Wiki Author|local-wiki@example.com')
+  })
+})
+
+describe('wiki_commit source records, notes and operation limit', () => {
+  it('creates a source and its raw snapshot with a page in one commit and replays it', async () => {
+    const { h, ctx, repoId, localPath } = await localRepo()
+    const input = {
+      idempotencyKey: 'source-tool-create',
+      note: 'add sourced page',
+      operations: [
+        { op: 'createSource', sourceId: 'src_tool_demo', record: { sourceId: 'src_tool_demo', locator: 'notes/demo', sha256: 'abc', rawPath: 'raw/tool-demo.txt' }, rawContent: 'source snapshot text\n' },
+        { op: 'create', title: 'Sourced Tool', path: 'wiki/sourced-tool.md', sourceRefs: ['src_tool_demo'], body: 'Uses a source.\n' },
+      ],
+    }
+    const first = await executeWikiCommit(ctx, input)
+    expect(first.pages).toHaveLength(1)
+    expect(first.sources).toEqual([{ sourceId: 'src_tool_demo', path: 'sources/src_tool_demo.json', revision: expect.stringMatching(/^[0-9a-f]{40}$/), rawPath: 'raw/tool-demo.txt' }])
+    expect(await git(localPath, ['status', '--porcelain'])).toBe('')
+    const pageId = first.pages[0]!.pageId
+    const read = await h.wiki.read(repoId, { ref: pageId }) as { sources: { sourceId: string; available: boolean; rawPath: string | null }[] }
+    expect(read.sources).toEqual([{ sourceId: 'src_tool_demo', available: true, rawPath: 'raw/tool-demo.txt' }])
+    const source = await h.wiki.read(repoId, { ref: 'src_tool_demo' }) as { kind: string; content: string; source: Record<string, unknown>; rawPath: string }
+    expect(source.kind).toBe('source')
+    expect(source.content).toBe('source snapshot text\n')
+    expect(source.source['locator']).toBe('notes/demo')
+    expect(source.rawPath).toBe('raw/tool-demo.txt')
+    const lint = await h.wiki.lint(repoId) as { sourceCount: number; advisory: { code: string }[] }
+    expect(lint.sourceCount).toBe(1)
+    expect(lint.advisory.map(item => item.code)).not.toContain('no_sources')
+    const history = await h.wiki.history(repoId, { pageId }) as { versions: { note: string | null }[] }
+    expect(history.versions[0]?.note).toBe('add sourced page')
+    const replay = await executeWikiCommit(ctx, input)
+    expect(replay.replayed).toBe(true)
+    expect(replay.sources).toEqual(first.sources)
+    expect(replay.pages).toEqual(first.pages)
+    const head = await git(localPath, ['rev-parse', 'HEAD'])
+    await expect(executeWikiCommit(ctx, {
+      idempotencyKey: 'source-tool-duplicate',
+      operations: [{ op: 'createSource', sourceId: 'src_tool_demo', record: {}, rawContent: 'different' }],
+    })).rejects.toMatchObject({ code: 'WIKI_INVALID_OPERATION' })
+    expect(await git(localPath, ['rev-parse', 'HEAD'])).toBe(head)
+    expect(await git(localPath, ['status', '--porcelain'])).toBe('')
+  }, 60_000)
+
+  it('accepts exactly 200 operations and rejects 201 with the actual count', async () => {
+    const { ctx, localPath } = await localRepo()
+    const operations = Array.from({ length: 200 }, (_, index) => ({
+      op: 'create', title: `Limit ${String(index)}`, path: `wiki/limits/${String(index)}.md`, body: `limit ${String(index)}\n`,
+    }))
+    const atLimit = await executeWikiCommit(ctx, { idempotencyKey: 'limit-200', operations })
+    expect(atLimit.pages).toHaveLength(200)
+    expect(atLimit.sources).toEqual([])
+    const head = await git(localPath, ['rev-parse', 'HEAD'])
+    await expect(executeWikiCommit(ctx, {
+      idempotencyKey: 'limit-201',
+      operations: [...operations, { op: 'create', title: 'One too many', path: 'wiki/limits/201.md', body: 'over\n' }],
+    })).rejects.toThrow(/at most 200 entries \(received 201\)/)
+    expect(await git(localPath, ['rev-parse', 'HEAD'])).toBe(head)
+  }, 180_000)
+
+  it('returns a null history note for commits without wiki_commit notes', async () => {
+    const { h, ctx, repoId } = await localRepo()
+    const created = await executeWikiCommit(ctx, {
+      idempotencyKey: 'note-null-seed',
+      operations: [{ op: 'create', title: 'No Note', path: 'wiki/no-note.md', body: 'body\n' }],
+    })
+    const pageId = created.pages[0]!.pageId
+    const first = await h.wiki.history(repoId, { pageId }) as { versions: { note: string | null }[] }
+    expect(first.versions[0]?.note).toBeNull()
+    await executeWikiCommit(ctx, {
+      idempotencyKey: 'note-added',
+      note: '  a one-line note\twith spaces  ',
+      operations: [{ op: 'revise', pageId, baseRevision: created.pages[0]!.revision, body: 'changed\n' }],
+    })
+    const second = await h.wiki.history(repoId, { pageId }) as { versions: { note: string | null }[] }
+    expect(second.versions[0]?.note).toBe('a one-line note with spaces')
   })
 })

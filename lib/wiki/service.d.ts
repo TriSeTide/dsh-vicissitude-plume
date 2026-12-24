@@ -109,6 +109,7 @@ export declare class WikiService {
             authorEmail: string;
             actorSession: string | null;
             subject: string;
+            note: string | null;
             diff: string;
             isCurrent: boolean;
         }[];

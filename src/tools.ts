@@ -8,8 +8,9 @@
  */
 
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { WikiError } from './errors.ts'
+import { WikiError, type WikiErrorCode } from './errors.ts'
 import type { VicissitudePlumeService } from './service.ts'
+import { MAX_WIKI_COMMIT_OPERATIONS } from './types.ts'
 
 const OUTPUT = {
   schema: { type: 'json' as const },
@@ -25,7 +26,7 @@ const OPERATION_OBJECT = {
   type: 'object' as const,
   additionalProperties: true,
   properties: {
-    op: { type: 'string' as const, required: true as const, enum: ['create', 'revise', 'archive', 'restore'], description: 'create a page, revise its body, archive it, or restore it.' },
+    op: { type: 'string' as const, required: true as const, enum: ['create', 'revise', 'archive', 'restore', 'createSource'], description: 'create a page, revise its body, archive it, restore it, or createSource to add an immutable source record.' },
     pageId: { type: 'string' as const, description: 'Existing pageId for revise/archive/restore.' },
     baseRevision: { type: 'string' as const, description: 'Required Git blob OID of the page read before editing (revise/archive/restore).' },
     tempKey: { type: 'string' as const, description: 'Batch-local key for a create; link to it with [[~tempKey|label]].' },
@@ -34,7 +35,10 @@ const OPERATION_OBJECT = {
     path: { type: 'string' as const, description: 'Required for create: path under wiki/ ending in .md.' },
     body: { type: 'string' as const, description: 'Full Markdown body for create/revise.' },
     aliases: { type: 'array' as const, items: { type: 'string' as const }, description: 'Aliases unique across the repository.' },
-    sourceRefs: { type: 'array' as const, items: { type: 'string' as const }, description: 'Source IDs under sources/ that must exist at the target branch HEAD.' },
+    sourceRefs: { type: 'array' as const, items: { type: 'string' as const }, description: 'Source IDs under sources/ that must exist at the target branch HEAD or be created by a createSource in the same batch.' },
+    sourceId: { type: 'string' as const, description: 'Required for createSource: unique immutable source ID of 1-128 letters, digits, dots, underscores or hyphens, starting with a letter or digit.' },
+    record: { type: 'object' as const, additionalProperties: true, description: 'Required for createSource: JSON metadata object stored at sources/<sourceId>.json. A rawPath field, if present, must be a relative path under raw/.' },
+    rawContent: { type: 'string' as const, description: 'Optional for createSource: UTF-8 raw snapshot text written to record.rawPath in the same commit. Omit when that raw path already exists at HEAD.' },
   },
 }
 
@@ -44,6 +48,15 @@ function hasToolStep(exec: { readonly toolStep?: unknown }): boolean {
 
 function sessionOf(exec: { readonly agent?: { readonly session: { readonly id: string } } }): string | undefined {
   return exec.agent?.session.id
+}
+
+/** PTC preserves only Error.message, so carry stable code/details in model-facing text too. */
+function exposeToolError(error: unknown): never {
+  if (error instanceof WikiError) {
+    const details = Object.keys(error.details).length === 0 ? '' : ` details=${JSON.stringify(error.details)}`
+    throw new WikiError(error.code as WikiErrorCode, `[${error.code}] ${error.message}${details}`, { details: error.details, cause: error })
+  }
+  throw error
 }
 
 /** Build the five global-tool definitions for one service instance. */
@@ -64,16 +77,18 @@ export function defineWikiTools(service: VicissitudePlumeService): ToolDefinitio
       },
       output: OUTPUT,
       execute: async (args, exec) => {
-        exec.signal.throwIfAborted()
-        return await service.toolSearch(sessionOf(exec), hasToolStep(exec), {
-          query: args.query,
-          ...(args.branch === undefined ? {} : { branch: args.branch }),
-          ...(args.kind === undefined ? {} : { kind: args.kind }),
-          ...(args.includeArchived === undefined ? {} : { includeArchived: args.includeArchived }),
-          ...(args.limit === undefined ? {} : { limit: args.limit }),
-          ...(args.after === undefined ? {} : { after: args.after }),
-          ...(args.before === undefined ? {} : { before: args.before }),
-        }, exec.signal) as never
+        try {
+          exec.signal.throwIfAborted()
+          return await service.toolSearch(sessionOf(exec), hasToolStep(exec), {
+            query: args.query,
+            ...(args.branch === undefined ? {} : { branch: args.branch }),
+            ...(args.kind === undefined ? {} : { kind: args.kind }),
+            ...(args.includeArchived === undefined ? {} : { includeArchived: args.includeArchived }),
+            ...(args.limit === undefined ? {} : { limit: args.limit }),
+            ...(args.after === undefined ? {} : { after: args.after }),
+            ...(args.before === undefined ? {} : { before: args.before }),
+          }, exec.signal) as never
+        } catch (error: unknown) { return exposeToolError(error) }
       },
     }),
     defineTool({
@@ -89,37 +104,41 @@ export function defineWikiTools(service: VicissitudePlumeService): ToolDefinitio
       },
       output: OUTPUT,
       execute: async (args, exec) => {
-        exec.signal.throwIfAborted()
-        return await service.toolRead(sessionOf(exec), hasToolStep(exec), {
-          ref: args.ref,
-          ...(args.branch === undefined ? {} : { branch: args.branch }),
-          ...(args.revision === undefined ? {} : { revision: args.revision }),
-          ...(args.offset === undefined ? {} : { offset: args.offset }),
-          ...(args.limit === undefined ? {} : { limit: args.limit }),
-        }, exec.signal) as never
+        try {
+          exec.signal.throwIfAborted()
+          return await service.toolRead(sessionOf(exec), hasToolStep(exec), {
+            ref: args.ref,
+            ...(args.branch === undefined ? {} : { branch: args.branch }),
+            ...(args.revision === undefined ? {} : { revision: args.revision }),
+            ...(args.offset === undefined ? {} : { offset: args.offset }),
+            ...(args.limit === undefined ? {} : { limit: args.limit }),
+          }, exec.signal) as never
+        } catch (error: unknown) { return exposeToolError(error) }
       },
     }),
     defineTool({
       name: 'wiki_commit',
       host: 'independent',
-      description: 'Commit a non-empty batch of Wiki page operations (create, revise, archive, restore) as exactly one Git commit on the target branch. Pass branch to choose a local branch; omit it for the repository default branch. Branches are never created automatically: when branch does not exist, the call fails with the available branch list unless createBranch is true together with an explicit branch; createBranch then creates that missing branch from the default branch HEAD and commits (an already existing branch with createBranch true is an error). The only write tool. Every revised/archived/restored page needs its current blob baseRevision; a stale revision rejects the whole batch. Same idempotencyKey retries return the original commit.',
+      description: 'Commit a non-empty batch of Wiki operations (create, revise, archive, restore pages; createSource for immutable sources) as exactly one Git commit on the target branch. A batch accepts at most 200 operations. Pass branch to choose a local branch; omit it for the repository default branch. Branches are never created automatically: when branch does not exist, the call fails with the available branch list unless createBranch is true together with an explicit branch; createBranch then creates that missing branch from the default branch HEAD and commits (an already existing branch with createBranch true is an error). The only write tool. Every revised/archived/restored page needs its current blob baseRevision; a stale revision rejects the whole batch. Same idempotencyKey retries return the original commit.',
       parameters: {
         idempotencyKey: { type: 'string', required: true, description: 'Caller-generated stable key for this logical commit; reuse it on retry.' },
-        operations: { type: 'array', required: true, items: OPERATION_OBJECT, description: 'Non-empty batch; at most one operation per page.' },
+        operations: { type: 'array', required: true, items: OPERATION_OBJECT, description: `Non-empty batch of at most ${String(MAX_WIKI_COMMIT_OPERATIONS)} operations: page operations or createSource; at most one page operation per page.` },
         note: { type: 'string', description: 'Optional single-line change note stored in the commit message.' },
         branch: BRANCH_PARAMETER,
         createBranch: { type: 'boolean', description: 'When true, create the explicitly named branch from the default branch HEAD and commit to it. Requires branch and fails if that branch already exists; default false/omitted never auto-creates.' },
       },
       output: OUTPUT,
       execute: async (args, exec) => {
-        exec.signal.throwIfAborted()
-        return await service.toolCommit(sessionOf(exec), hasToolStep(exec), {
-          idempotencyKey: args.idempotencyKey,
-          operations: args.operations,
-          ...(args.note === undefined ? {} : { note: args.note }),
-          ...(args.branch === undefined ? {} : { branch: args.branch }),
-          ...(args.createBranch === undefined ? {} : { createBranch: args.createBranch }),
-        }, exec.signal) as never
+        try {
+          exec.signal.throwIfAborted()
+          return await service.toolCommit(sessionOf(exec), hasToolStep(exec), {
+            idempotencyKey: args.idempotencyKey,
+            operations: args.operations,
+            ...(args.note === undefined ? {} : { note: args.note }),
+            ...(args.branch === undefined ? {} : { branch: args.branch }),
+            ...(args.createBranch === undefined ? {} : { createBranch: args.createBranch }),
+          }, exec.signal) as never
+        } catch (error: unknown) { return exposeToolError(error) }
       },
     }),
     defineTool({
@@ -134,13 +153,15 @@ export function defineWikiTools(service: VicissitudePlumeService): ToolDefinitio
       },
       output: OUTPUT,
       execute: async (args, exec) => {
-        exec.signal.throwIfAborted()
-        return await service.toolHistory(sessionOf(exec), hasToolStep(exec), {
-          pageId: args.pageId,
-          ...(args.branch === undefined ? {} : { branch: args.branch }),
-          ...(args.limit === undefined ? {} : { limit: args.limit }),
-          ...(args.offset === undefined ? {} : { offset: args.offset }),
-        }, exec.signal) as never
+        try {
+          exec.signal.throwIfAborted()
+          return await service.toolHistory(sessionOf(exec), hasToolStep(exec), {
+            pageId: args.pageId,
+            ...(args.branch === undefined ? {} : { branch: args.branch }),
+            ...(args.limit === undefined ? {} : { limit: args.limit }),
+            ...(args.offset === undefined ? {} : { offset: args.offset }),
+          }, exec.signal) as never
+        } catch (error: unknown) { return exposeToolError(error) }
       },
     }),
     defineTool({
@@ -152,10 +173,12 @@ export function defineWikiTools(service: VicissitudePlumeService): ToolDefinitio
       },
       output: OUTPUT,
       execute: async (args, exec) => {
-        exec.signal.throwIfAborted()
-        return await service.toolLint(sessionOf(exec), hasToolStep(exec), {
-          ...(args.branch === undefined ? {} : { branch: args.branch }),
-        }, exec.signal) as never
+        try {
+          exec.signal.throwIfAborted()
+          return await service.toolLint(sessionOf(exec), hasToolStep(exec), {
+            ...(args.branch === undefined ? {} : { branch: args.branch }),
+          }, exec.signal) as never
+        } catch (error: unknown) { return exposeToolError(error) }
       },
     }),
   ]

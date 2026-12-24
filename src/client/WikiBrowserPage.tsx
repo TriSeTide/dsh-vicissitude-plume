@@ -836,6 +836,7 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
                                 <span>{version.authorName}</span>
                                 {version.actorSession === null ? null : <span>{t('authorSession')}: {version.actorSession}</span>}
                               </div>
+                              {version.note === null ? null : <div style={styles.metaText}>{version.note}</div>}
                               <div style={styles.metaText}>
                                 <span>{t('changeSet')} {version.changeSetId.slice(0, 12)}</span>
                                 <span>{t('revision')} {version.revision === null ? '—' : version.revision.slice(0, 12)}</span>

@@ -19,6 +19,16 @@ export interface CommitOperationInput {
     readonly pageId?: unknown;
     readonly baseRevision?: unknown;
     readonly aliases?: unknown;
+    readonly sourceId?: unknown;
+    readonly record?: unknown;
+    readonly rawContent?: unknown;
+}
+/** Result of a source record created by wiki_commit. */
+export interface CommitSourceResult {
+    readonly sourceId: string;
+    readonly path: string;
+    readonly revision: string;
+    readonly rawPath: string | null;
 }
 export interface WikiCommitInput {
     readonly idempotencyKey?: unknown;
@@ -47,6 +57,7 @@ export interface WikiCommitResult {
     readonly head: string;
     readonly replayed: boolean;
     readonly pages: readonly CommitPageResult[];
+    readonly sources: readonly CommitSourceResult[];
     readonly sync: SyncState;
     readonly recovery: string | null;
 }

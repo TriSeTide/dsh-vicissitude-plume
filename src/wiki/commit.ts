@@ -20,10 +20,11 @@ import { finishCommitReconcile, reconcileBeforeWrite } from '../repo/reconcile.t
 import { runGit } from '../repo/git.ts'
 import type { SyncState } from '../types.ts'
 import {
-  newPageId, normalizeWikiPath, parseLinks, parsePage, serializePage, type PageMeta,
+  newPageId, normalizeRepoPath, normalizeWikiPath, parseLinks, parsePage, serializePage, type PageMeta,
 } from './pages.ts'
 import { cacheDirFor, type SearchService } from './search.ts'
-import { loadSnapshot, type RepoSnapshot } from './snapshot.ts'
+import { loadSnapshot, parseSourceRecord, type RepoSnapshot } from './snapshot.ts'
+import { MAX_WIKI_COMMIT_OPERATIONS } from '../types.ts'
 
 export type CommitAction = 'create' | 'revise' | 'archive' | 'restore'
 
@@ -38,6 +39,17 @@ export interface CommitOperationInput {
   readonly pageId?: unknown
   readonly baseRevision?: unknown
   readonly aliases?: unknown
+  readonly sourceId?: unknown
+  readonly record?: unknown
+  readonly rawContent?: unknown
+}
+
+/** Result of a source record created by wiki_commit. */
+export interface CommitSourceResult {
+  readonly sourceId: string
+  readonly path: string
+  readonly revision: string
+  readonly rawPath: string | null
 }
 
 export interface WikiCommitInput {
@@ -69,6 +81,7 @@ export interface WikiCommitResult {
   readonly head: string
   readonly replayed: boolean
   readonly pages: readonly CommitPageResult[]
+  readonly sources: readonly CommitSourceResult[]
   readonly sync: SyncState
   readonly recovery: string | null
 }
@@ -111,7 +124,7 @@ async function findCommitByKey(cwd: string, key: string, ref: string): Promise<{
 
 async function replayResult(
   cwd: string, commit: string, info: CommitInfo,
-): Promise<{ parent: string | null; pages: CommitPageResult[] }> {
+): Promise<{ parent: string | null; pages: CommitPageResult[]; sources: CommitSourceResult[] }> {
   const parent = info.parents[0] ?? null
   const childEntries = (await listTree(cwd, commit, ['wiki'])).filter(entry => entry.type === 'blob' && entry.path.endsWith('.md'))
   const parentEntries = parent === null ? [] : (await listTree(cwd, parent, ['wiki'])).filter(entry => entry.type === 'blob' && entry.path.endsWith('.md'))
@@ -144,7 +157,22 @@ async function replayResult(
     })
   }
   pages.sort((left, right) => left.path.localeCompare(right.path))
-  return { parent, pages }
+  const sourceEntries = (await listTree(cwd, commit, ['sources'])).filter(entry => entry.type === 'blob' && /^sources\/[^/]+\.json$/.test(entry.path))
+  const parentSourceEntries = parent === null ? [] : (await listTree(cwd, parent, ['sources'])).filter(entry => entry.type === 'blob' && /^sources\/[^/]+\.json$/.test(entry.path))
+  const parentSourceByPath = new Map(parentSourceEntries.map(entry => [entry.path, entry.oid] as const))
+  const changedSources = sourceEntries.filter(entry => parentSourceByPath.get(entry.path) !== entry.oid)
+  const changedSourceBlobs = await readBlobs(cwd, changedSources.map(entry => entry.oid))
+  const sources: CommitSourceResult[] = []
+  for (const entry of changedSources) {
+    const bytes = changedSourceBlobs.get(entry.oid)
+    if (bytes === undefined) throw new WikiError('WIKI_STORE_CORRUPT', `missing source blob for ${entry.path}`)
+    const sourceId = entry.path.slice('sources/'.length, -'.json'.length)
+    const parsed = parseSourceRecord(sourceId, bytes.toString('utf8'))
+    if (parsed.record === undefined) throw new WikiError('WIKI_STORE_CORRUPT', parsed.error ?? `invalid source record ${sourceId}`)
+    sources.push({ sourceId, path: entry.path, revision: entry.oid, rawPath: parsed.record.rawPath })
+  }
+  sources.sort((left, right) => left.sourceId.localeCompare(right.sourceId))
+  return { parent, pages, sources }
 }
 
 function stringField(value: unknown, label: string): string {
@@ -191,6 +219,77 @@ function validateAliases(value: unknown): string[] | undefined {
   return aliases
 }
 
+const SOURCE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+
+interface PreparedSource {
+  readonly sourceId: string
+  readonly path: string
+  readonly record: Record<string, unknown>
+  readonly recordJson: string
+  readonly rawPath: string | null
+  readonly rawContent: string | null
+}
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isCreateSourceOperation(value: unknown): value is CommitOperationInput {
+  return isJsonObject(value) && value['op'] === 'createSource'
+}
+
+function prepareSources(operations: readonly CommitOperationInput[], snapshot: RepoSnapshot): PreparedSource[] {
+  const prepared: PreparedSource[] = []
+  const sourceIds = new Set<string>()
+  const rawPaths = new Set<string>()
+  for (const operation of operations) {
+    const sourceId = typeof operation.sourceId === 'string' ? operation.sourceId.trim() : ''
+    if (!SOURCE_ID_PATTERN.test(sourceId)) {
+      throw new WikiError('WIKI_INVALID_OPERATION', 'createSource.sourceId must be 1-128 letters, digits, dots, underscores or hyphens, starting with a letter or digit')
+    }
+    if (sourceIds.has(sourceId)) throw new WikiError('WIKI_INVALID_OPERATION', `duplicate sourceId in batch: ${sourceId}`)
+    sourceIds.add(sourceId)
+    const path = `sources/${sourceId}.json`
+    if (snapshot.treePaths.has(path) || snapshot.sources.has(sourceId) || snapshot.sourceErrors.has(sourceId)) {
+      throw new WikiError('WIKI_INVALID_OPERATION', `source already exists at HEAD and is immutable: ${sourceId}`)
+    }
+    if (!isJsonObject(operation.record)) throw new WikiError('WIKI_INVALID_OPERATION', 'createSource.record must be a JSON object')
+    const record = operation.record
+    if (record['sourceId'] !== undefined && record['sourceId'] !== sourceId) {
+      throw new WikiError('WIKI_INVALID_OPERATION', `createSource.record.sourceId must match createSource.sourceId: ${sourceId}`)
+    }
+    let rawPath: string | null = null
+    const rawValue = record['rawPath'] ?? record['raw']
+    if (rawValue !== undefined && rawValue !== null) {
+      if (typeof rawValue !== 'string' || rawValue.trim() === '') throw new WikiError('WIKI_INVALID_OPERATION', 'createSource.record.rawPath must be a non-empty relative path under raw/')
+      const normalized = normalizeRepoPath(rawValue)
+      if (!normalized.ok || !normalized.path.startsWith('raw/')) throw new WikiError('WIKI_INVALID_OPERATION', 'createSource.record.rawPath must be a relative path under raw/')
+      rawPath = normalized.path
+    }
+    let rawContent: string | null = null
+    if (operation.rawContent !== undefined) {
+      if (typeof operation.rawContent !== 'string') throw new WikiError('WIKI_INVALID_OPERATION', 'createSource.rawContent must be a string')
+      if (rawPath === null) throw new WikiError('WIKI_INVALID_OPERATION', 'createSource.rawContent requires createSource.record.rawPath')
+      rawContent = operation.rawContent
+    }
+    if (rawPath !== null) {
+      if (rawContent === null) {
+        if (!snapshot.treePaths.has(rawPath) && !rawPaths.has(rawPath)) throw new WikiError('WIKI_SOURCE_UNAVAILABLE', `raw snapshot is missing from HEAD and no rawContent was provided: ${rawPath}`)
+      } else {
+        if (snapshot.treePaths.has(rawPath)) throw new WikiError('WIKI_INVALID_OPERATION', `raw snapshot path already exists and is immutable: ${rawPath}`)
+        if (rawPaths.has(rawPath)) throw new WikiError('WIKI_INVALID_OPERATION', `duplicate raw snapshot path in batch: ${rawPath}`)
+        rawPaths.add(rawPath)
+      }
+    }
+    let recordJson: string
+    try { recordJson = `${JSON.stringify(record, null, 2)}\n` } catch (error: unknown) {
+      throw new WikiError('WIKI_INVALID_OPERATION', `createSource.record must be JSON-serializable: ${errorMessage(error)}`)
+    }
+    prepared.push({ sourceId, path, record, recordJson, rawPath, rawContent })
+  }
+  return prepared
+}
+
 interface PreparedPage {
   readonly pageId: string
   readonly path: string
@@ -216,7 +315,7 @@ function preparePages(operations: readonly CommitOperationInput[], snapshot: Rep
     const op = raw as CommitOperationInput
     const kind = op.op
     if (kind !== 'create' && kind !== 'revise' && kind !== 'archive' && kind !== 'restore') {
-      throw new WikiError('WIKI_INVALID_OPERATION', `operations[${String(index)}].op must be create, revise, archive, or restore`)
+      throw new WikiError('WIKI_INVALID_OPERATION', `operations[${String(index)}].op must be create, revise, archive, restore, or createSource`)
     }
     if (kind === 'create') {
       let tempKey: string | undefined
@@ -400,8 +499,9 @@ export async function executeWikiCommit(ctx: CommitContext, input: WikiCommitInp
   if (typeof key !== 'string' || key.trim() === '' || key.length > 200 || /[\r\n]/.test(key)) {
     throw new WikiError('WIKI_INVALID_INPUT', 'idempotencyKey must be a non-empty single-line string of at most 200 characters')
   }
-  if (!Array.isArray(input.operations) || input.operations.length === 0 || input.operations.length > 200) {
-    throw new WikiError('WIKI_INVALID_OPERATION', 'operations must be a non-empty array of at most 200 entries')
+  if (!Array.isArray(input.operations) || input.operations.length === 0 || input.operations.length > MAX_WIKI_COMMIT_OPERATIONS) {
+    const count = Array.isArray(input.operations) ? input.operations.length : 'non-array'
+    throw new WikiError('WIKI_INVALID_OPERATION', `operations must be a non-empty array of at most ${String(MAX_WIKI_COMMIT_OPERATIONS)} entries (received ${String(count)})`)
   }
   if (input.note !== undefined && typeof input.note !== 'string') throw new WikiError('WIKI_INVALID_INPUT', 'note must be a string')
   if (input.createBranch !== undefined && typeof input.createBranch !== 'boolean') throw new WikiError('WIKI_INVALID_INPUT', 'createBranch must be a boolean')
@@ -492,7 +592,7 @@ export async function executeWikiCommit(ctx: CommitContext, input: WikiCommitInp
       }
       return {
         repoId: ctx.repoId, branch: replayBranch, createdBranch: false, changeSetId: replay.commit, parentChangeSetId: rebuilt.parent,
-        head: replay.commit, replayed: true, pages: rebuilt.pages, sync,
+        head: replay.commit, replayed: true, pages: rebuilt.pages, sources: rebuilt.sources, sync,
         recovery: checkedOut === replayBranch ? record.recovery : null,
       }
     }
@@ -517,7 +617,17 @@ export async function executeWikiCommit(ctx: CommitContext, input: WikiCommitInp
     }
   }
   const snapshot = await loadSnapshot(ctx.manager, ctx.repoId, head, signal)
-  const prepared = preparePages(input.operations as CommitOperationInput[], snapshot)
+  const operationList = input.operations as unknown[]
+  const sourceOperations = operationList.filter(isCreateSourceOperation)
+  const pageOperations = operationList.filter(value => !isCreateSourceOperation(value)) as CommitOperationInput[]
+  const preparedSources = prepareSources(sourceOperations, snapshot)
+  let pageSnapshot = snapshot
+  if (preparedSources.length > 0) {
+    const sources = new Map(snapshot.sources)
+    for (const source of preparedSources) sources.set(source.sourceId, { sourceId: source.sourceId, data: source.record, rawPath: source.rawPath })
+    pageSnapshot = { ...snapshot, sources }
+  }
+  const prepared = preparePages(pageOperations, pageSnapshot)
   const cacheDir = cacheDirFor(cwd)
   await mkdir(cacheDir, { recursive: true })
   const token = `${String(process.pid)}-${Date.now().toString(36)}`
@@ -534,13 +644,27 @@ export async function executeWikiCommit(ctx: CommitContext, input: WikiCommitInp
       await runGit(['update-index', '--add', '--cacheinfo', '100644', blob, page.path], { cwd, env: indexEnv, ...signalOption })
       results.push({ page, revision: blob })
     }
+    const sourceResults: CommitSourceResult[] = []
+    for (const source of preparedSources) {
+      const recordHash = await runGit(['hash-object', '-w', '--stdin'], { cwd, input: source.recordJson, ...signalOption })
+      const recordBlob = recordHash.stdout.toString('utf8').trim()
+      await runGit(['update-index', '--add', '--cacheinfo', '100644', recordBlob, source.path], { cwd, env: indexEnv, ...signalOption })
+      if (source.rawContent !== null && source.rawPath !== null) {
+        const rawHash = await runGit(['hash-object', '-w', '--stdin'], { cwd, input: source.rawContent, ...signalOption })
+        const rawBlob = rawHash.stdout.toString('utf8').trim()
+        await runGit(['update-index', '--add', '--cacheinfo', '100644', rawBlob, source.rawPath], { cwd, env: indexEnv, ...signalOption })
+      }
+      sourceResults.push({ sourceId: source.sourceId, path: source.path, revision: recordBlob, rawPath: source.rawPath })
+    }
+    sourceResults.sort((left, right) => left.sourceId.localeCompare(right.sourceId))
     const tree = (await runGit(['write-tree'], { cwd, env: indexEnv, ...signalOption })).stdout.toString('utf8').trim()
     const counts = new Map<CommitAction, number>()
     for (const page of prepared) counts.set(page.action, (counts.get(page.action) ?? 0) + 1)
-    const summary = (['create', 'revise', 'archive', 'restore'] as const)
+    const summaryParts = (['create', 'revise', 'archive', 'restore'] as const)
       .filter(action => (counts.get(action) ?? 0) > 0)
       .map(action => `${action} ${String(counts.get(action))}`)
-      .join(', ')
+    if (preparedSources.length > 0) summaryParts.push(`createSource ${String(preparedSources.length)}`)
+    const summary = summaryParts.join(', ')
     const lines = [`wiki: ${summary}`, '']
     if (note !== undefined && note !== '') lines.push(note, '')
     lines.push(`Actor-Session: ${ctx.sessionId}`, `Idempotency-Key: ${key}`, `Request-Fingerprint: ${fingerprint}`, `Target-Branch: ${targetBranch}`)
@@ -604,7 +728,7 @@ export async function executeWikiCommit(ctx: CommitContext, input: WikiCommitInp
     }
     return {
       repoId: ctx.repoId, branch: targetBranch, createdBranch, changeSetId: newCommit, parentChangeSetId: head, head: newCommit,
-      replayed: false, pages: commitPages, sync, recovery,
+      replayed: false, pages: commitPages, sources: sourceResults, sync, recovery,
     }
   } finally {
     await rm(temporaryIndex, { force: true }).catch(() => undefined)

@@ -83,6 +83,7 @@ describe('real DSH ToolsService + Agent integration', () => {
         }
         const committed = await runTool('wiki_commit', {
           idempotencyKey: 'integration-commit',
+          note: 'integration seed note',
           operations: [{ op: 'create', tempKey: 'seed', title: 'Integration Seed', kind: 'topic', path: 'wiki/seed.md', body: 'Integration 记忆之羽 body.\n' }],
         }) as { pages: { pageId: string }[]; changeSetId: string; replayed: boolean }
         expect(committed.replayed).toBe(false)
@@ -95,8 +96,18 @@ describe('real DSH ToolsService + Agent integration', () => {
         expect(read.body).toContain('Integration 记忆之羽 body.')
         const history = await runTool('wiki_history', { pageId }) as { versions: unknown[] }
         expect(history.versions.length).toBeGreaterThan(0)
+        expect((history.versions[0] as { note?: string | null }).note).toBe('integration seed note')
         const lint = await runTool('wiki_lint', {}) as { pageCount: number }
         expect(lint.pageCount).toBeGreaterThanOrEqual(2)
+        const failedBatch = await ctx.tools.execute({
+          agent: a1, signal, toolStep: step,
+          calls: [{ type: 'tool-call', id: ToolCallId('it-call-error'), name: 'wiki_lint', arguments: JSON.stringify({ branch: 'no-such-branch' }) }],
+        })
+        const failed = failedBatch.results[0]?.result as AnyResult | undefined
+        expect(failed?.isError).toBe(true)
+        expect(failed?.error?.info?.code).toBe('WIKI_BRANCH_NOT_FOUND')
+        expect(failed?.error?.message).toContain('[WIKI_BRANCH_NOT_FOUND]')
+        expect(failed?.error?.message).toContain('availableBranches')
 
         // Every tool can target another local branch; createBranch is explicit.
         const featureCommit = await runTool('wiki_commit', {

@@ -40,12 +40,13 @@ The authoritative text is `wiki/**.md` in the repository and the history is in G
 |---|---|
 | `wiki_search` | Search the target branch for candidate pages and return titles, paths, revisions and snippets. |
 | `wiki_read` | Read a page, links/backlinks, sources, or current and historical versions, with offset/limit continuation. |
-| `wiki_commit` | Create, revise, archive or restore pages in one batch as a single Git commit; supports idempotent retry. |
-| `wiki_history` | List a page's commit history and diffs. |
+| `wiki_commit` | Create, revise, archive or restore pages, or add an immutable source and raw snapshot with `createSource`; each batch is one Git commit with at most 200 operations and supports idempotent retry. |
+| `wiki_history` | List a page's commit history, commit note and diffs. |
 | `wiki_lint` | Report broken links, missing sources, duplicate aliases, index omissions and search-cache state without editing pages. |
 
 - Every tool accepts an optional `branch`; when omitted, it targets the repository's **default branch**.
 - `wiki_commit` also accepts `createBranch: true`. This requires an explicit missing `branch` and creates it from the default branch HEAD before committing; it never creates branches automatically.
+- `wiki_commit` accepts at most 200 operations per call (page operations and `createSource` combined). `createSource` writes `sources/<sourceId>.json` and an optional `raw/` snapshot from `record` and `rawContent` in the same commit; existing source IDs and raw paths are immutable, and `sourceRefs` can refer to a source created in the same batch.
 - Missing or invalid branch names produce an error with the available branch list.
 
 ### Read-only Wiki browser
@@ -79,7 +80,7 @@ Pick a target DSH profile (`<profile>` below).
 **From npm:**
 
 ```sh
-dsh plugin --profile <profile> add @trisetide/vicissitude-plume@0.2.1
+dsh plugin --profile <profile> add @trisetide/vicissitude-plume@0.2.2
 ```
 
 **From GitHub:**
@@ -129,7 +130,7 @@ Configure repositories and credentials in **Settings → Wiki memory**:
 
 ## Data and permissions
 
-- **Source and history**: `wiki/**.md` is the only Markdown source and Git commits hold version history. `llm-wiki.json` identifies the repository format; `sources/` and `raw/` can hold source metadata and raw material.
+- **Source and history**: `wiki/**.md` is the only Markdown source and Git commits hold version history. `llm-wiki.json` identifies the repository format; `sources/` and `raw/` hold source metadata and raw material that `wiki_commit` can write atomically with `createSource` and `rawContent`.
 - **Derived cache**: each repository/branch search index under `.cache/llm-wiki/` can be deleted and rebuilt automatically. This release does not generate `log.md`, `catalog.json` or a standalone links table; links and backlinks are parsed from the target branch HEAD on demand.
 - **Plugin state**: `repositories.json`, `credentials.json`, `session-bindings.json` and `workspace-defaults.json` under `stateDir` hold configuration, metadata and bindings only—never access tokens or passwords.
 - **Credentials**: HTTPS tokens/passwords live only in the DSH credentials service. SSH uses ssh-agent and stores no password. Account details in URLs are redacted from display and errors.

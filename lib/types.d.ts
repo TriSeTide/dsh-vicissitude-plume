@@ -96,4 +96,6 @@ export interface RepositoryPatch {
 export declare const WIKI_TOOL_NAMES: readonly ["wiki_search", "wiki_read", "wiki_commit", "wiki_history", "wiki_lint"];
 export type WikiToolName = (typeof WIKI_TOOL_NAMES)[number];
 export declare const WIKI_TOOL_NAME_ZH: Record<WikiToolName, string>;
+/** Maximum number of operations accepted by one wiki_commit call. */
+export declare const MAX_WIKI_COMMIT_OPERATIONS = 200;
 //# sourceMappingURL=types.d.ts.map

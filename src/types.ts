@@ -114,3 +114,6 @@ export const WIKI_TOOL_NAME_ZH: Record<WikiToolName, string> = {
   wiki_history: '记忆历史',
   wiki_lint: '检查记忆',
 }
+
+/** Maximum number of operations accepted by one wiki_commit call. */
+export const MAX_WIKI_COMMIT_OPERATIONS = 200

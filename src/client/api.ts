@@ -106,7 +106,7 @@ export type ReadResult = PageRead | SourceRead
 export interface HistoryVersion {
   readonly changeSetId: string; readonly revision: string | null; readonly previousRevision: string | null;
   readonly timestamp: number; readonly isoTime: string; readonly authorName: string; readonly authorEmail: string;
-  readonly actorSession: string | null; readonly subject: string; readonly diff: string; readonly isCurrent: boolean
+  readonly actorSession: string | null; readonly subject: string; readonly note: string | null; readonly diff: string; readonly isCurrent: boolean
 }
 export interface HistoryResult {
   readonly repoId: string; readonly branch: string; readonly pageId: string; readonly path: string; readonly versions: readonly HistoryVersion[];

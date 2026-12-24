@@ -40,12 +40,13 @@
 |---|---|
 | `wiki_search` | 在目标分支的 Wiki 中搜索候选页面，返回标题、路径、修订和摘要片段。 |
 | `wiki_read` | 读取页面正文、链接/反链、来源、当前或历史版本；支持分页续读。 |
-| `wiki_commit` | 批量创建、修订、归档或恢复页面，作为一个 Git 提交；支持幂等重试。 |
-| `wiki_history` | 查看指定页面的提交历史和 diff。 |
+| `wiki_commit` | 批量创建、修订、归档或恢复页面，或用 `createSource` 建立不可变来源及 raw 快照；每个批次是一个 Git 提交，最多 200 条操作，支持幂等重试。 |
+| `wiki_history` | 查看指定页面的提交历史、提交 note 和 diff。 |
 | `wiki_lint` | 检查坏链、缺失来源、重复别名、索引遗漏和搜索缓存状态，只报告不改页面。 |
 
 - 五个工具都接受可选 `branch`；省略时使用仓库的**默认分支**。
 - `wiki_commit` 还接受 `createBranch: true`：必须同时显式填写一个尚不存在的 `branch`，从默认分支 HEAD 新建并提交；不会自动创建分支。
+- `wiki_commit` 一次最多接受 200 条操作（页面操作和 `createSource` 合计）。`createSource` 用 `sourceId`、`record` 与可选的 `rawContent` 在同一提交中写入 `sources/<sourceId>.json` 和 `raw/` 原文快照；来源记录与 raw 路径写入后不可覆盖，同批 `sourceRefs` 可以引用同批创建的来源。
 - 没有 `branch` 或分支名不合法时会返回错误和可用分支列表。
 
 ### 只读 Wiki 浏览
@@ -79,7 +80,7 @@
 **从 npm 安装：**
 
 ```sh
-dsh plugin --profile <profile> add @trisetide/vicissitude-plume@0.2.1
+dsh plugin --profile <profile> add @trisetide/vicissitude-plume@0.2.2
 ```
 
 **从 GitHub 安装：**
@@ -129,7 +130,7 @@ dsh plugin --profile <profile> add link:/absolute/path/to/vicissitude-plume
 
 ## 数据与权限
 
-- **原文与历史**：`wiki/**.md` 是唯一正文来源，Git 提交是版本历史。`llm-wiki.json` 标识仓库格式；`sources/`、`raw/` 用于保存来源元数据和原始材料。
+- **原文与历史**：`wiki/**.md` 是唯一正文来源，Git 提交是版本历史。`llm-wiki.json` 标识仓库格式；`sources/`、`raw/` 用于保存来源元数据和原始材料，可由 `wiki_commit` 的 `createSource` 与 `rawContent` 原子写入。
 - **派生缓存**：每个仓库/分支的 `.cache/llm-wiki/` 搜索索引可删除并自动重建；当前不实现 `log.md`、`catalog.json` 或独立链接表，链接/反链按需从目标分支 HEAD 解析。
 - **插件状态**：`stateDir` 下的 `repositories.json`、`credentials.json`、`session-bindings.json`、`workspace-defaults.json` 只保存配置、元数据和绑定，不保存访问令牌或密码。
 - **凭据**：HTTPS 的 Token/密码只存在 DSH credentials 服务中；SSH 不保存密码，使用 ssh-agent。URL 中的账号信息会在显示和错误信息中脱敏。

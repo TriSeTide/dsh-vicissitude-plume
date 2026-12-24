@@ -34,6 +34,8 @@ describe('plugin mount and disposal with the real DSH tool registry', () => {
           const commitProperties = (commitParameters?.['properties'] ?? commitParameters ?? {}) as Record<string, unknown>
           expect(commitProperties['createBranch']).toBeDefined()
           expect(ctx.tools.get('wiki_commit')?.description).toContain('createBranch')
+          expect((commitProperties['operations'] as { description?: string } | undefined)?.description).toContain('200')
+          expect((commitProperties['operations'] as { description?: string } | undefined)?.description).toContain('createSource')
           await fiber.dispose()
           expect([...WIKI_TOOL_NAMES].some(name => ctx.tools.get(name) !== undefined)).toBe(false)
         } finally {
