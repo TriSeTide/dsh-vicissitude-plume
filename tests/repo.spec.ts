@@ -267,7 +267,7 @@ describe('branch detection, tracked .gitignore and divergence classification (re
         createdAt: now, updatedAt: now, recovery: null, pendingReconcile: null,
         sync: { state: 'idle', lastError: null, lastErrorCode: null, lastAttemptAt: null, commitsAhead: 0 },
         branchSync: {},
-        prompt: { enabled: true, text: 'Prompt for redaction test' },
+        prompt: { text: 'Prompt for redaction test' },
       })
     })
     const views = await h.manager.listViews()

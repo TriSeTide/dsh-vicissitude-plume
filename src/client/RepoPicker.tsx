@@ -24,6 +24,8 @@ const REPO_SEPARATOR = '::repo-separator'
 const PICKER_CSS = [
   '.vicissitude-plume-repo-chip:not(:disabled):hover { background: var(--dsw-alias-interactive-bg-hover); }',
   '.vicissitude-plume-repo-chip[aria-expanded="true"] { background: var(--dsw-alias-interactive-bg-hover); }',
+  '.vicissitude-plume-repo-toggle:not(:disabled):hover { background: var(--dsw-alias-interactive-bg-hover); }',
+  '.vicissitude-plume-repo-toggle:disabled { cursor: default; opacity: 0.6; }',
 ].join('\n')
 
 const styles: Record<string, CSSProperties> = {
@@ -38,6 +40,10 @@ const styles: Record<string, CSSProperties> = {
   menuName: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   menuStatus: { flex: 'none', fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary)' },
   menuMissing: { color: 'var(--dsw-alias-label-tertiary)' },
+  menuSeparator: { height: '0.5px', margin: '4px 0', background: 'var(--dsw-alias-border-l3)' },
+  toggle: { display: 'flex', alignItems: 'center', gap: '8px', width: '100%', padding: '6px 10px', border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-primary)', font: 'inherit', fontSize: '12px', lineHeight: '18px', textAlign: 'left', cursor: 'pointer' },
+  toggleTrack: { display: 'inline-flex', alignItems: 'center', width: '26px', height: '16px', padding: '2px', boxSizing: 'border-box', flex: 'none', borderRadius: '999px', transition: 'background 0.15s ease' },
+  toggleThumb: { width: '12px', height: '12px', borderRadius: '50%', background: 'var(--dsw-alias-bg-base)', transition: 'transform 0.15s ease' },
 }
 
 function RepoPickerView({ api, t, sessionId }: {
@@ -103,6 +109,24 @@ function RepoPickerView({ api, t, sessionId }: {
     }
   }
 
+  const toggleInjection = async (patch: { injectMemoryPrompt?: boolean; injectOverview?: boolean }): Promise<void> => {
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    try {
+      const next = await api.setSessionInjection(sessionId, patch, new AbortController().signal)
+      if (!mounted.current) return
+      setSnapshot(next)
+      setError(undefined)
+      notifyChanged()
+    } catch (cause: unknown) {
+      if (mounted.current) setError(messageOf(cause))
+    } finally {
+      busyRef.current = false
+      if (mounted.current) setBusy(false)
+    }
+  }
+
   const current = snapshot?.repoId ?? null
   const repos = snapshot?.repos ?? []
   const selectedMissing = current !== null && !repos.some(repo => repo.repoId === current)
@@ -142,6 +166,30 @@ function RepoPickerView({ api, t, sessionId }: {
     const next = id === NO_REPO ? null : id
     if (next === current) return
     void change(next)
+  }
+
+  const toggleRow = (field: 'injectMemoryPrompt' | 'injectOverview', label: string): ReactNode => {
+    const checked = snapshot?.[field] ?? true
+    return (
+      <button
+        key={field}
+        type="button"
+        role="menuitemcheckbox"
+        aria-checked={checked}
+        className="vicissitude-plume-repo-toggle"
+        style={styles.toggle}
+        disabled={busy || snapshot === undefined}
+        onClick={() => { void toggleInjection({ [field]: !checked }) }}
+      >
+        <span
+          aria-hidden="true"
+          style={{ ...styles.toggleTrack, background: checked ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-border-l3)' }}
+        >
+          <span style={{ ...styles.toggleThumb, transform: checked ? 'translateX(10px)' : 'translateX(0)' }} />
+        </span>
+        <span style={styles.menuName}>{label}</span>
+      </button>
+    )
   }
 
   const chip = (
@@ -184,7 +232,15 @@ function RepoPickerView({ api, t, sessionId }: {
         portal
         compact
         minWidthFromAnchor
-      />
+      >
+        {current === null ? null : (
+          <>
+            <div role="separator" style={styles.menuSeparator} />
+            {toggleRow('injectMemoryPrompt', t('injectMemoryPrompt'))}
+            {toggleRow('injectOverview', t('injectOverview'))}
+          </>
+        )}
+      </Menu>
       {error === undefined ? null : (
         <button
           type="button"

@@ -21,6 +21,7 @@ export function Menu(props: {
   selectedId?: string
   onSelect?: (id: string) => void
   onClose?: () => void
+  children?: ReactNode
   [key: string]: unknown
 }): ReactNode {
   return (
@@ -44,6 +45,7 @@ export function Menu(props: {
                   {entry.icon}{entry.label}
                 </button>
               ))}
+          {props.children}
           <button type="button" data-test-menu-close="" onClick={() => props.onClose?.()}>close</button>
         </div>
       ) : null}

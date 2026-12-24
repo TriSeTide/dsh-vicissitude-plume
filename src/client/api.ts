@@ -17,13 +17,16 @@ export interface SyncState {
 }
 
 export interface RepositoryPrompt {
-  readonly enabled: boolean
   readonly text: string
 }
 
 export interface RepositoryPromptPatch {
-  readonly enabled?: boolean
   readonly text?: string
+}
+
+export interface SessionInjectionPatch {
+  readonly injectMemoryPrompt?: boolean
+  readonly injectOverview?: boolean
 }
 
 export interface RepoView {
@@ -77,6 +80,8 @@ export interface PickerSnapshot {
   readonly sessionId: string
   readonly repoId: string | null
   readonly workspaceKey: string
+  readonly injectMemoryPrompt: boolean
+  readonly injectOverview: boolean
   readonly repos: readonly RepoView[]
 }
 export interface ConnectionTestResult { readonly ok: boolean; readonly message: string; readonly code?: string }
@@ -160,6 +165,7 @@ export const ENDPOINTS = {
   deleteCredential: 'vicissitudePlume/deleteCredential',
   loginCredential: 'vicissitudePlume/loginCredential',
   getSessionRepo: 'vicissitudePlume/getSessionRepo', setSessionRepo: 'vicissitudePlume/setSessionRepo',
+  setSessionInjection: 'vicissitudePlume/setSessionInjection',
   browse: 'vicissitudePlume/browse', browserSearch: 'vicissitudePlume/browserSearch',
   browserRead: 'vicissitudePlume/browserRead', browserHistory: 'vicissitudePlume/browserHistory', browserLint: 'vicissitudePlume/browserLint',
 } as const
@@ -205,6 +211,8 @@ export function normalizePicker(value: unknown): PickerSnapshot {
     sessionId: typeof raw['sessionId'] === 'string' ? raw['sessionId'] : '',
     repoId: typeof raw['repoId'] === 'string' ? raw['repoId'] : null,
     workspaceKey: typeof raw['workspaceKey'] === 'string' ? raw['workspaceKey'] : '',
+    injectMemoryPrompt: typeof raw['injectMemoryPrompt'] === 'boolean' ? raw['injectMemoryPrompt'] : true,
+    injectOverview: typeof raw['injectOverview'] === 'boolean' ? raw['injectOverview'] : true,
     repos: normalizeRepoViews(raw['repos']),
   }
 }
@@ -227,6 +235,7 @@ export interface VicissitudePlumeApi {
   loginCredential(credentialId: string, signal: AbortSignal): Promise<CredentialLoginResult>
   getSessionRepo(sessionId: string, signal: AbortSignal): Promise<PickerSnapshot>
   setSessionRepo(sessionId: string, repoId: string | null, signal: AbortSignal): Promise<PickerSnapshot>
+  setSessionInjection(sessionId: string, patch: SessionInjectionPatch, signal: AbortSignal): Promise<PickerSnapshot>
   browse(input: { repoId: string; includeArchived?: boolean; branch?: string }, signal: AbortSignal): Promise<BrowseResult>
   search(input: { repoId: string; query: string; kind?: string; includeArchived?: boolean; limit?: number; after?: string; before?: string; branch?: string }, signal: AbortSignal): Promise<SearchResponse>
   read(input: { repoId: string; ref: string; revision?: string; offset?: number; limit?: number; branch?: string }, signal: AbortSignal): Promise<ReadResult>
@@ -274,6 +283,7 @@ export function createVicissitudePlumeApi(rpc: Pick<ClientConnectionRpc, 'call'>
     },
     getSessionRepo: async (sessionId, signal) => normalizePicker(await invoke(ENDPOINTS.getSessionRepo, { sessionId }, signal)),
     setSessionRepo: async (sessionId, repoId, signal) => normalizePicker(await invoke(ENDPOINTS.setSessionRepo, { input: { sessionId, repoId } }, signal)),
+    setSessionInjection: async (sessionId, patch, signal) => normalizePicker(await invoke(ENDPOINTS.setSessionInjection, { input: { sessionId, ...patch } }, signal)),
     browse: async (input, signal) => {
       const raw = recordOf(await invoke(ENDPOINTS.browse, { input }, signal))
       return {

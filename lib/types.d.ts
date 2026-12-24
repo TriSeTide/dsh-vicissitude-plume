@@ -8,16 +8,13 @@ export interface PendingReconcile {
     readonly oldHead: string;
     readonly newHead: string;
 }
-/** Per-repository system prompt configuration. */
+/** Per-repository system prompt text configuration. */
 export interface RepositoryPrompt {
-    /** Whether the selected repository's prompt is injected into a Session. */
-    readonly enabled: boolean;
-    /** Prompt text; required to be non-blank while enabled when saved through the plugin. */
+    /** Prompt text injected for a Session that enables memory-prompt injection. */
     readonly text: string;
 }
 /** Partial prompt patch accepted by repository updates. */
 export interface RepositoryPromptPatch {
-    readonly enabled?: boolean;
     readonly text?: string;
 }
 /** Persistent, secret-free configuration and last known sync state of one Wiki. */
@@ -68,9 +65,22 @@ export interface CredentialMeta {
     readonly createdAt: string;
     readonly updatedAt: string;
 }
+/** Per-session repository selection and injection switches. */
 export interface BindingEntry {
     readonly repoId: string | null;
+    readonly injectMemoryPrompt: boolean;
+    readonly injectOverview: boolean;
     readonly updatedAt: string;
+}
+/** Workspace-default selection inherited only as a repoId; session switches are never inherited. */
+export interface WorkspaceDefaultEntry {
+    readonly repoId: string | null;
+    readonly updatedAt: string;
+}
+/** Partial session injection-switch patch. */
+export interface SessionInjectionPatch {
+    readonly injectMemoryPrompt?: boolean;
+    readonly injectOverview?: boolean;
 }
 /** Live view of one repository for the UI and RPC callers. */
 export interface RepoView extends RepositoryRecord {

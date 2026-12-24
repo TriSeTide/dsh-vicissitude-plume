@@ -7,12 +7,12 @@
  * is ignored and never rewritten.
  * @module @trisetide/vicissitude-plume/state
  */
-import type { BindingEntry, CredentialMeta, RepositoryRecord } from './types.ts';
+import type { BindingEntry, CredentialMeta, RepositoryRecord, WorkspaceDefaultEntry } from './types.ts';
 export interface StateData {
     repositories: RepositoryRecord[];
     credentials: CredentialMeta[];
     bindings: Record<string, BindingEntry>;
-    defaults: Record<string, BindingEntry>;
+    defaults: Record<string, WorkspaceDefaultEntry>;
 }
 /** One serialized multi-document state store. */
 export declare class StateStore {

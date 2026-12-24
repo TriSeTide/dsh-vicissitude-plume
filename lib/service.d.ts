@@ -35,6 +35,8 @@ export interface PickerSnapshot {
     readonly sessionId: string;
     readonly repoId: string | null;
     readonly workspaceKey: string;
+    readonly injectMemoryPrompt: boolean;
+    readonly injectOverview: boolean;
     readonly repos: readonly RepoView[];
 }
 export declare class VicissitudePlumeService extends TypertRemoteService {
@@ -118,6 +120,12 @@ export declare class VicissitudePlumeService extends TypertRemoteService {
     setSessionRepo(input: {
         sessionId: string;
         repoId: string | null;
+    }): Promise<PickerSnapshot>;
+    /** Change one Session's independent prompt/overview injection switches. */
+    setSessionInjection(input: {
+        sessionId: string;
+        injectMemoryPrompt?: boolean;
+        injectOverview?: boolean;
     }): Promise<PickerSnapshot>;
     browse(input: {
         repoId: string;

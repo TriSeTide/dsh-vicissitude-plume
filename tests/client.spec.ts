@@ -130,37 +130,61 @@ describe('vicissitudePlume client RPC adapter', () => {
     expect(error.details).toEqual({ availableBranches: ['main'] })
   })
 
-  it('normalizes malformed snapshots safely', () => {
+  it('normalizes malformed snapshots safely and retains per-repo prompt text only', () => {
     const snapshot = normalizeSnapshot({
       repos: [
         { repoId: 'r' },
         { repoId: 'custom', prompt: { enabled: false, text: 'Stored prompt' } },
-        { repoId: 'broken', prompt: { enabled: true, text: '   ' } },
+        { repoId: 'empty', prompt: { enabled: false, text: '' } },
+        { repoId: 'broken', prompt: { enabled: true, text: 42 } },
+        { repoId: 'string', prompt: 'Legacy string prompt' },
       ],
       extra: true,
     })
-    expect(snapshot.repos).toHaveLength(3)
+    expect(snapshot.repos).toHaveLength(5)
     expect(snapshot.repos[0]?.availableBranches).toEqual([])
     expect(snapshot.repos[0]?.branchSync).toEqual({})
-    expect(snapshot.repos[0]?.prompt).toEqual({ enabled: true, text: DEFAULT_WIKI_MEMORY_PROMPT })
-    expect(snapshot.repos[1]?.prompt).toEqual({ enabled: false, text: 'Stored prompt' })
-    expect(snapshot.repos[2]?.prompt).toEqual({ enabled: true, text: DEFAULT_WIKI_MEMORY_PROMPT })
+    expect(snapshot.repos[0]?.prompt).toEqual({ text: DEFAULT_WIKI_MEMORY_PROMPT })
+    expect(snapshot.repos[1]?.prompt).toEqual({ text: 'Stored prompt' })
+    expect('enabled' in snapshot.repos[1]!.prompt).toBe(false)
+    expect(snapshot.repos[2]?.prompt).toEqual({ text: '' })
+    expect(snapshot.repos[3]?.prompt).toEqual({ text: DEFAULT_WIKI_MEMORY_PROMPT })
+    expect(snapshot.repos[4]?.prompt).toEqual({ text: 'Legacy string prompt' })
     expect(snapshot.credentials).toEqual([])
     const picker = normalizePicker({ sessionId: 's', repoId: null, repos: [{ repoId: 'p' }] })
     expect(picker.repoId).toBeNull()
     expect(picker.workspaceKey).toBe('')
-    expect(picker.repos[0]?.prompt).toEqual({ enabled: true, text: DEFAULT_WIKI_MEMORY_PROMPT })
+    expect(picker.injectMemoryPrompt).toBe(true)
+    expect(picker.injectOverview).toBe(true)
+    expect(picker.repos[0]?.prompt).toEqual({ text: DEFAULT_WIKI_MEMORY_PROMPT })
+    const disabled = normalizePicker({ sessionId: 's2', repoId: 'p', workspaceKey: 'ws', injectMemoryPrompt: false, injectOverview: true, repos: [] })
+    expect(disabled).toMatchObject({ repoId: 'p', injectMemoryPrompt: false, injectOverview: true })
   })
 
   it('maps setRepoPrompt to its RPC endpoint and argument envelope', async () => {
     const { rpc, calls } = fakeRpc()
     const api = createVicissitudePlumeApi(rpc)
     const signal = new AbortController().signal
-    await api.setRepoPrompt('repo_1', { enabled: false, text: 'Disabled prompt' }, signal)
+    await api.setRepoPrompt('repo_1', { text: 'Edited prompt' }, signal)
     expect(calls).toEqual([
-      { endpoint: ENDPOINTS.setRepoPrompt, payload: { args: { input: { repoId: 'repo_1', prompt: { enabled: false, text: 'Disabled prompt' } } } } },
+      { endpoint: ENDPOINTS.setRepoPrompt, payload: { args: { input: { repoId: 'repo_1', prompt: { text: 'Edited prompt' } } } } },
     ])
-    await expect(api.setRepoPrompt('repo_1', { enabled: true, text: 'x' }, signal)).resolves.toMatchObject({ repos: [] })
+    await expect(api.setRepoPrompt('repo_1', { text: '' }, signal)).resolves.toMatchObject({ repos: [] })
+  })
+
+  it('maps independent setSessionInjection switches to the RPC endpoint', async () => {
+    const { rpc, calls } = fakeRpc({ sessionId: 's1', repoId: 'repo_1', workspaceKey: 'ws', injectMemoryPrompt: false, injectOverview: true, repos: [] })
+    const api = createVicissitudePlumeApi(rpc)
+    const signal = new AbortController().signal
+    const first = await api.setSessionInjection('s1', { injectMemoryPrompt: false }, signal)
+    const second = await api.setSessionInjection('s1', { injectOverview: false }, signal)
+    expect(calls.map(call => call.endpoint)).toEqual([ENDPOINTS.setSessionInjection, ENDPOINTS.setSessionInjection])
+    expect(calls.map(call => call.payload)).toEqual([
+      { args: { input: { sessionId: 's1', injectMemoryPrompt: false } } },
+      { args: { input: { sessionId: 's1', injectOverview: false } } },
+    ])
+    expect(first).toMatchObject({ injectMemoryPrompt: false, injectOverview: true })
+    expect(second).toMatchObject({ injectMemoryPrompt: false, injectOverview: true })
   })
 })
 
@@ -197,6 +221,15 @@ describe('client locale completeness and component smoke rendering', () => {
     expect(en.memoryPromptText).toBe('Prompt text')
     expect(zh.memoryPromptSaved).toContain('已保存')
     expect(en.memoryPromptSaved).toBe('Memory prompt saved')
+    expect(zh.injectMemoryPrompt).toBe('自动注入记忆提示词')
+    expect(zh.injectOverview).toBe('自动注入短索引总览')
+    expect(en.injectMemoryPrompt).toBe('Auto-inject memory prompt')
+    expect(en.injectOverview).toBe('Auto-inject short index overview')
+    expect('memoryPromptEnabled' in zh).toBe(false)
+    expect('memoryPromptEnabled' in en).toBe(false)
+    expect('memoryPromptRequired' in zh).toBe(false)
+    expect('memoryPromptTooLong' in zh).toBe(false)
+    expect('memoryPromptEnabledHint' in en).toBe(false)
   })
 
   it('renders the picker, settings page and browser page without throwing on server render', () => {

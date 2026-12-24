@@ -7,11 +7,9 @@
 import type { RepositoryPrompt } from './types.ts';
 /** Default memory prompt copied verbatim into every repository that has no stored prompt. */
 export declare const DEFAULT_WIKI_MEMORY_PROMPT: string;
-/** Maximum accepted prompt length in UTF-16 code units. */
-export declare const MAX_WIKI_MEMORY_PROMPT_LENGTH = 20000;
 /** Fresh default prompt configuration for a repository record. */
 export declare function defaultRepositoryPrompt(): RepositoryPrompt;
-/** Normalize a stored prompt; missing or unusable values migrate to the enabled default. */
+/** Normalize a stored prompt; missing or malformed values migrate to the default text. */
 export declare function normalizeStoredPrompt(value: unknown): RepositoryPrompt;
 export type RepositoryPromptValidation = {
     readonly ok: true;
@@ -22,6 +20,6 @@ export type RepositoryPromptValidation = {
 };
 /** Validate a complete prompt supplied by the settings dialog. */
 export declare function validateRepositoryPrompt(value: unknown): RepositoryPromptValidation;
-/** Merge and validate a partial prompt patch; omitted fields keep their current values. */
+/** Merge and validate a partial prompt patch; an omitted text keeps its current value. */
 export declare function mergeRepositoryPrompt(current: RepositoryPrompt, patch: unknown): RepositoryPromptValidation;
 //# sourceMappingURL=prompt.d.ts.map

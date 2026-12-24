@@ -10,7 +10,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { WikiError, errorCode, errorMessage, type WikiErrorCode } from './errors.ts'
 import { StateStore, nowIso } from './state.ts'
-import type { CredentialView, RepositoryInput, RepositoryPatch, RepositoryPrompt, RepoView } from './types.ts'
+import type { CredentialView, RepositoryInput, RepositoryPatch, RepositoryPrompt, RepoView, SessionInjectionPatch } from './types.ts'
 import { WIKI_TOOL_NAMES, WIKI_TOOL_NAME_ZH } from './types.ts'
 import { CredentialService, type CredentialInput } from './repo/credentials.ts'
 import { GitAskpass } from './repo/git.ts'
@@ -43,6 +43,8 @@ export interface PickerSnapshot {
   readonly sessionId: string
   readonly repoId: string | null
   readonly workspaceKey: string
+  readonly injectMemoryPrompt: boolean
+  readonly injectOverview: boolean
   readonly repos: readonly RepoView[]
 }
 
@@ -327,9 +329,13 @@ export class VicissitudePlumeService extends TypertRemoteService {
   @Remote('getSessionRepo')
   async getSessionRepo(sessionId: string): Promise<PickerSnapshot> {
     try {
-      const repoId = await this.bindings.ensure(sessionId)
+      const binding = await this.bindings.ensureBinding(sessionId)
       const workspaceKey = await this.locator.workspaceKeyFor(sessionId)
-      return { sessionId, repoId, workspaceKey, repos: await this.manager.listViews() }
+      return {
+        sessionId, repoId: binding.repoId, workspaceKey,
+        injectMemoryPrompt: binding.injectMemoryPrompt, injectOverview: binding.injectOverview,
+        repos: await this.manager.listViews(),
+      }
     } catch (error: unknown) { fail(error) }
   }
 
@@ -344,6 +350,28 @@ export class VicissitudePlumeService extends TypertRemoteService {
       await this.prompt.refreshSession(sessionId)
       await this.gate.reconcileSession(sessionId)
       this.emitChange('session-repo-changed', { sessionId, repoId })
+      return await this.getSessionRepo(sessionId)
+    } catch (error: unknown) { fail(error) }
+  }
+
+  /** Change one Session's independent prompt/overview injection switches. */
+  @Remote('setSessionInjection')
+  async setSessionInjection(input: { sessionId: string; injectMemoryPrompt?: boolean; injectOverview?: boolean }): Promise<PickerSnapshot> {
+    try {
+      const sessionId = nonEmptyString(input.sessionId, 'sessionId')
+      if (input.injectMemoryPrompt !== undefined && typeof input.injectMemoryPrompt !== 'boolean') {
+        throw new WikiError('WIKI_INVALID_INPUT', 'injectMemoryPrompt must be a boolean')
+      }
+      if (input.injectOverview !== undefined && typeof input.injectOverview !== 'boolean') {
+        throw new WikiError('WIKI_INVALID_INPUT', 'injectOverview must be a boolean')
+      }
+      const patch: SessionInjectionPatch = {
+        ...(input.injectMemoryPrompt === undefined ? {} : { injectMemoryPrompt: input.injectMemoryPrompt }),
+        ...(input.injectOverview === undefined ? {} : { injectOverview: input.injectOverview }),
+      }
+      await this.bindings.setSessionInjections(sessionId, patch)
+      await this.prompt.refreshSession(sessionId)
+      this.emitChange('session-injection-changed', { sessionId, ...patch })
       return await this.getSessionRepo(sessionId)
     } catch (error: unknown) { fail(error) }
   }
@@ -441,6 +469,7 @@ export class VicissitudePlumeService extends TypertRemoteService {
     const repoId = await this.repoForTool(sessionId, hasToolStep)
     const result = await this.withRepoLock(repoId, async () =>
       await executeWikiCommit({ manager: this.manager, search: this.search, repoId, sessionId }, input, signal))
+    await this.prompt.refreshAll()
     this.emitChange('tool-commit', {
       repoId, branch: result.branch, createdBranch: result.createdBranch, replayed: result.replayed, changeSetId: result.changeSetId,
     })

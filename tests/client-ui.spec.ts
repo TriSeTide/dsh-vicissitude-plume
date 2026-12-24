@@ -242,7 +242,7 @@ const existingRepo: RepoView = {
   createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', recovery: null,
   sync: { state: 'idle', lastError: null, lastErrorCode: null, lastAttemptAt: null, commitsAhead: 0 },
   branchSync: {}, availableBranches: ['main'],
-  prompt: { enabled: true, text: 'Existing memory prompt' },
+  prompt: { text: 'Existing memory prompt' },
   locationDisplay: '/wiki', initialized: true, currentBranch: 'main',
   head: '0123456789012345678901234567890123456789', dirty: false, ready: true,
   status: 'ready', lastError: null, commitsAhead: 0,
@@ -342,9 +342,9 @@ describe('repository save loading feedback', () => {
 })
 
 describe('per-repository memory prompt settings dialog', () => {
-  const promptRepo: RepoView = { ...existingRepo, prompt: { enabled: true, text: 'Existing memory prompt' } }
+  const promptRepo: RepoView = { ...existingRepo, prompt: { text: 'Existing memory prompt' } }
 
-  it('opens from the card after Delete with accessible fields, traps focus, restores defaults, and cancels without saving', async () => {
+  it('opens from the card after Delete with text-only accessible fields, traps focus, restores defaults, and cancels without saving', async () => {
     let calls = 0
     const api = stubApi({
       state: async () => ({ ...emptySnapshot, repos: [promptRepo] }),
@@ -366,18 +366,18 @@ describe('per-repository memory prompt settings dialog', () => {
     expect(dialog.getAttribute('aria-modal')).toBe('true')
     expect(dialog.getAttribute('aria-labelledby')).toBe('vicissitude-plume-prompt-title')
     expect(dialogHeading(container)).toBe(zh.memoryPrompt)
-    const checkbox = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(dialog.querySelector('input[type="checkbox"]')).toBeNull()
+    expect(dialog.textContent).not.toContain('启用记忆提示词')
+    expect(dialog.textContent).not.toContain('关闭后')
     const textarea = fieldTextarea(dialog, zh.memoryPromptText)
-    expect(checkbox.checked).toBe(true)
-    expect(checkbox.closest('label')?.textContent).toBe(zh.memoryPromptEnabled)
     expect(textarea.value).toBe('Existing memory prompt')
-    expect(textarea.getAttribute('aria-required')).toBe('true')
-    expect(document.activeElement).toBe(checkbox)
+    expect(textarea.getAttribute('aria-required')).toBeNull()
+    expect(textarea.getAttribute('aria-invalid')).toBeNull()
+    expect(document.activeElement).toBe(textarea)
     const describedBy = textarea.getAttribute('aria-describedby')
     expect(describedBy).toBeTruthy()
     expect(document.getElementById(describedBy!)?.textContent).toBe(zh.memoryPromptHint)
     expect(dialog.textContent).toContain(zh.memoryPromptScope.replace('{name}', promptRepo.name))
-    expect(dialog.textContent).toContain(zh.memoryPromptEnabledHint)
     expect(dialog.textContent).toContain(zh.memoryPromptHint)
 
     // The shared ModalDialog keeps Tab/Shift+Tab inside the prompt dialog.
@@ -390,16 +390,13 @@ describe('per-repository memory prompt settings dialog', () => {
     await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })) })
     expect(document.activeElement).toBe(firstButton)
 
-    // Restore default resets both the text and the enabled state.
+    // Restore default resets the text.
     await typeIntoTextarea(textarea, 'Changed prompt')
-    await click(checkbox)
-    expect(checkbox.checked).toBe(false)
     const restore = buttonsNamed(dialog, zh.memoryPromptRestoreDefault)[0]!
     expect(restore.getAttribute('title')).toBe(zh.memoryPromptRestoreDefaultHint)
     await click(restore)
     expect(fieldTextarea(dialog, zh.memoryPromptText).value).toBe(DEFAULT_WIKI_MEMORY_PROMPT)
-    expect(checkbox.checked).toBe(true)
-    expect(checkbox.closest('label')?.textContent).toBe(zh.memoryPromptEnabled)
+    expect(dialog.querySelector('input[type="checkbox"]')).toBeNull()
 
     // Cancel closes without calling the RPC and returns focus to the card button.
     await click(buttonsNamed(dialog, zh.cancel)[0]!)
@@ -413,28 +410,20 @@ describe('per-repository memory prompt settings dialog', () => {
     expect(dialogOf(container)).toBeNull()
     expect(document.activeElement).toBe(promptButton)
 
-    // Enabled prompt text may not be blank; disabled empty text is allowed.
+    // Empty text is allowed because injection is controlled by the Session switch, not by a per-repo enable flag.
     await click(promptButton)
     const reopened = dialogOf(container)!
-    const reopenedCheckbox = reopened.querySelector<HTMLInputElement>('input[type="checkbox"]')!
     const reopenedTextarea = fieldTextarea(reopened, zh.memoryPromptText)
-    await click(reopenedCheckbox)
     await typeIntoTextarea(reopenedTextarea, '   ')
     expect(buttonsNamed(reopened, zh.save)[0]!.disabled).toBe(false)
-    await click(reopenedCheckbox)
-    expect(buttonsNamed(reopened, zh.save)[0]!.disabled).toBe(true)
-    expect(reopened.querySelector('[role="alert"]')?.textContent).toBe(zh.memoryPromptRequired)
-    expect(reopenedTextarea.getAttribute('aria-invalid')).toBe('true')
-    await typeIntoTextarea(reopenedTextarea, 'Valid prompt')
     expect(reopened.querySelector('[role="alert"]')).toBeNull()
     expect(reopenedTextarea.getAttribute('aria-invalid')).toBeNull()
-    expect(buttonsNamed(reopened, zh.save)[0]!.disabled).toBe(false)
     await click(buttonsNamed(reopened, zh.cancel)[0]!)
   })
 
-  it('saves enabled text with busy feedback, closes on success, and keeps input when the RPC fails', async () => {
+  it('saves prompt text with busy feedback, closes on success, and keeps input when the RPC fails', async () => {
     const pending = deferred<HostSnapshot>()
-    const calls: { repoId: string; prompt: { enabled: boolean; text: string } }[] = []
+    const calls: { repoId: string; prompt: { text: string } }[] = []
     let fail = true
     const api = stubApi({
       state: async () => ({ ...emptySnapshot, repos: [promptRepo] }),
@@ -449,17 +438,15 @@ describe('per-repository memory prompt settings dialog', () => {
     promptButton.focus()
     await click(promptButton)
     let dialog = dialogOf(container)!
-    const checkbox = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(dialog.querySelector('input[type="checkbox"]')).toBeNull()
     const textarea = fieldTextarea(dialog, zh.memoryPromptText)
     await typeIntoTextarea(textarea, 'Edited prompt text')
-    await click(checkbox)
     await click(buttonsNamed(dialog, zh.save)[0]!)
     await waitFor(() => (dialog.textContent ?? '').includes('prompt was rejected by host'))
-    expect(calls[0]).toEqual({ repoId: 'repo_1', prompt: { enabled: false, text: 'Edited prompt text' } })
+    expect(calls[0]).toEqual({ repoId: 'repo_1', prompt: { text: 'Edited prompt text' } })
     expect(dialogHeading(container)).toBe(zh.memoryPrompt)
     expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(zh.actionFailed)
     expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('vicissitudePlume/WIKI_INVALID_INPUT')
-    expect(checkbox.checked).toBe(false)
     expect(fieldTextarea(dialog, zh.memoryPromptText).value).toBe('Edited prompt text')
     const failedSave = buttonsNamed(dialog, zh.save)[0]!
     expect(failedSave.disabled).toBe(false)
@@ -468,10 +455,9 @@ describe('per-repository memory prompt settings dialog', () => {
     expect(dialog.contains(dialog.querySelector('[role="alert"]'))).toBe(true)
 
     fail = false
-    await click(checkbox)
     await typeIntoTextarea(fieldTextarea(dialog, zh.memoryPromptText), 'Saved prompt text')
     await click(buttonsNamed(dialog, zh.save)[0]!)
-    expect(calls[1]).toEqual({ repoId: 'repo_1', prompt: { enabled: true, text: 'Saved prompt text' } })
+    expect(calls[1]).toEqual({ repoId: 'repo_1', prompt: { text: 'Saved prompt text' } })
     dialog = dialogOf(container)!
     expect(dialog.getAttribute('aria-busy')).toBe('true')
     const busySave = dialog.querySelector<HTMLButtonElement>('button[aria-busy="true"]')!
@@ -481,13 +467,12 @@ describe('per-repository memory prompt settings dialog', () => {
     expect(busySave.textContent).toContain(zh.memoryPromptSaving)
     expect(busySave.querySelector('.vicissitude-plume-spinner')).not.toBeNull()
     expect(buttonsNamed(dialog, zh.close)[0]!.disabled).toBe(true)
-    expect(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled).toBe(true)
     expect(fieldTextarea(dialog, zh.memoryPromptText).disabled).toBe(true)
     await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
     expect(dialogOf(container)).not.toBeNull()
 
     await act(async () => {
-      pending.resolve({ ...emptySnapshot, repos: [{ ...promptRepo, prompt: { enabled: true, text: 'Saved prompt text' } }] })
+      pending.resolve({ ...emptySnapshot, repos: [{ ...promptRepo, prompt: { text: 'Saved prompt text' } }] })
       await pending.promise
     })
     await waitFor(() => dialogOf(container) === null)
@@ -545,10 +530,15 @@ function pageReadOf(page: PageSummary, body: string, branch = 'main'): PageRead 
 describe('top session repository picker menu', () => {
   it('shows the noRepo default in a menu button, switches repositories, and exposes retry after a failure', async () => {
     let selectedRepoId: string | null = null
+    let injectMemoryPrompt = true
+    let injectOverview = true
     let failNext = false
     const repos = [existingRepo, { ...secondRepo, status: 'needs-auth' as const }]
+    const snapshot = (repoId: string | null) => ({
+      sessionId: 's1', repoId, workspaceKey: 'ws', injectMemoryPrompt, injectOverview, repos,
+    })
     const api = stubApi({
-      getSessionRepo: async (sessionId) => ({ sessionId, repoId: selectedRepoId, workspaceKey: 'ws', repos }),
+      getSessionRepo: async () => snapshot(selectedRepoId),
       setSessionRepo: async (sessionId, repoId) => {
         if (failNext) {
           failNext = false
@@ -556,7 +546,7 @@ describe('top session repository picker menu', () => {
         }
         expect(sessionId).toBe('s1')
         selectedRepoId = repoId
-        return { sessionId, repoId, workspaceKey: 'ws', repos }
+        return snapshot(repoId)
       },
     })
     const container = await mount(createElement(RepoPicker, { api, t: tOf(zh), sessionId: 's1' } as never))
@@ -575,6 +565,7 @@ describe('top session repository picker menu', () => {
     expect(items[0]?.getAttribute('aria-current')).toBe('true')
     const secondText = items.find(item => item.textContent?.includes('Second Wiki'))?.textContent ?? ''
     expect(secondText).toContain(zh.statusNeedsAuth)
+    expect(document.querySelectorAll('[role="menuitemcheckbox"]')).toHaveLength(0)
 
     await click(items[1]!)
     await waitFor(() => selectedRepoId === existingRepo.repoId)
@@ -595,6 +586,99 @@ describe('top session repository picker menu', () => {
     await waitFor(() => container.querySelector('button[aria-label^="重试"]') !== null)
     expect(container.querySelector('button[aria-label^="重试"]')?.getAttribute('title')).toContain('repository unavailable')
     expect(container.querySelector('button[aria-label^="重试"]')?.textContent).toBe(zh.pickerRetry)
+  })
+
+  it('shows two independent session switches only when a repository is selected, persists them across switches, and handles save failures', async () => {
+    let selectedRepoId: string | null = null
+    let injectMemoryPrompt = true
+    let injectOverview = true
+    let failNext = false
+    const calls: { injectMemoryPrompt?: boolean; injectOverview?: boolean }[] = []
+    const repos = [existingRepo, secondRepo]
+    const snapshot = (repoId: string | null) => ({
+      sessionId: 's1', repoId, workspaceKey: 'ws', injectMemoryPrompt, injectOverview, repos,
+    })
+    const api = stubApi({
+      getSessionRepo: async () => snapshot(selectedRepoId),
+      setSessionRepo: async (_sessionId, repoId) => { selectedRepoId = repoId; return snapshot(repoId) },
+      setSessionInjection: async (_sessionId, patch) => {
+        calls.push(patch)
+        if (failNext) {
+          failNext = false
+          throw new VicissitudePlumeRemoteError('vicissitudePlume/WIKI_INVALID_INPUT', 'switch rejected')
+        }
+        if (patch.injectMemoryPrompt !== undefined) injectMemoryPrompt = patch.injectMemoryPrompt
+        if (patch.injectOverview !== undefined) injectOverview = patch.injectOverview
+        return snapshot(selectedRepoId)
+      },
+    })
+    const container = await mount(createElement(RepoPicker, { api, t: tOf(zh), sessionId: 's1' } as never))
+    await waitFor(() => container.querySelector('button[aria-haspopup="menu"]')?.textContent?.includes(zh.noRepo) === true)
+    const chip = (): HTMLButtonElement => container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+    const toggles = (): HTMLButtonElement[] => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitemcheckbox"]'))
+    const menuItems = (): HTMLButtonElement[] => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+
+    // With Do not use a Wiki selected, the two switches are hidden.
+    await click(chip())
+    expect(menuItems()).toHaveLength(3)
+    expect(toggles()).toHaveLength(0)
+    await click(menuItems().find(item => item.textContent?.includes(existingRepo.name))!)
+    await waitFor(() => selectedRepoId === existingRepo.repoId)
+    await waitFor(() => chip().textContent?.includes(existingRepo.name) === true)
+
+    // A selected repository shows both switches at the bottom, defaulting to true.
+    await click(chip())
+    expect(toggles()).toHaveLength(2)
+    expect(toggles()[0]?.textContent).toBe(zh.injectMemoryPrompt)
+    expect(toggles()[1]?.textContent).toBe(zh.injectOverview)
+    expect(toggles()[0]?.getAttribute('aria-checked')).toBe('true')
+    expect(toggles()[1]?.getAttribute('aria-checked')).toBe('true')
+    expect(menuItems()).toHaveLength(3)
+
+    // Each switch saves independently while the menu stays open.
+    await click(toggles()[0]!)
+    await waitFor(() => calls.length === 1)
+    expect(calls[0]).toEqual({ injectMemoryPrompt: false })
+    await waitFor(() => toggles()[0]?.getAttribute('aria-checked') === 'false')
+    expect(toggles()[1]?.getAttribute('aria-checked')).toBe('true')
+    expect(document.querySelector('[role="menu"]')).not.toBeNull()
+    await click(toggles()[1]!)
+    await waitFor(() => calls.length === 2)
+    expect(calls[1]).toEqual({ injectOverview: false })
+    await waitFor(() => toggles()[1]?.getAttribute('aria-checked') === 'false')
+    expect(toggles()[0]?.getAttribute('aria-checked')).toBe('false')
+
+    // Selecting another repository keeps the session switch values.
+    await click(menuItems().find(item => item.textContent?.includes(secondRepo.name))!)
+    await waitFor(() => selectedRepoId === secondRepo.repoId)
+    await waitFor(() => chip().textContent?.includes(secondRepo.name) === true)
+    await click(chip())
+    expect(toggles()[0]?.getAttribute('aria-checked')).toBe('false')
+    expect(toggles()[1]?.getAttribute('aria-checked')).toBe('false')
+
+    // Switching back to no Wiki hides both switches; selecting a repository again shows the stored values.
+    await click(menuItems().find(item => item.textContent === zh.noRepo)!)
+    await waitFor(() => selectedRepoId === null)
+    await waitFor(() => chip().textContent?.includes(zh.noRepo) === true)
+    await click(chip())
+    expect(toggles()).toHaveLength(0)
+    await click(menuItems().find(item => item.textContent?.includes(existingRepo.name))!)
+    await waitFor(() => selectedRepoId === existingRepo.repoId)
+    await click(chip())
+    expect(toggles()[0]?.getAttribute('aria-checked')).toBe('false')
+    expect(toggles()[1]?.getAttribute('aria-checked')).toBe('false')
+
+    // A rejected switch save leaves the displayed state unchanged, shows an error with retry, and retry clears it.
+    failNext = true
+    await click(toggles()[0]!)
+    await waitFor(() => container.querySelector('button[aria-label^="重试"]') !== null)
+    expect(calls.length).toBe(3)
+    expect(calls[2]).toEqual({ injectMemoryPrompt: true })
+    expect(container.querySelector('button[aria-label^="重试"]')?.getAttribute('title')).toContain('switch rejected')
+    expect(toggles()[0]?.getAttribute('aria-checked')).toBe('false')
+    expect(toggles()[1]?.getAttribute('aria-checked')).toBe('false')
+    await click(container.querySelector('button[aria-label^="重试"]')!)
+    await waitFor(() => container.querySelector('button[aria-label^="重试"]') === null)
   })
 })
 

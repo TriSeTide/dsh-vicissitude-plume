@@ -12,13 +12,13 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { normalizeStoredPrompt } from './prompt.ts'
-import type { BindingEntry, CredentialMeta, RepositoryRecord, SyncState } from './types.ts'
+import type { BindingEntry, CredentialMeta, RepositoryRecord, SyncState, WorkspaceDefaultEntry } from './types.ts'
 
 export interface StateData {
   repositories: RepositoryRecord[]
   credentials: CredentialMeta[]
   bindings: Record<string, BindingEntry>
-  defaults: Record<string, BindingEntry>
+  defaults: Record<string, WorkspaceDefaultEntry>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -29,9 +29,27 @@ function emptyState(): StateData {
   return { repositories: [], credentials: [], bindings: {}, defaults: {} }
 }
 
-function normalizeEntries(value: unknown): Record<string, BindingEntry> {
+function normalizeBindings(value: unknown): Record<string, BindingEntry> {
   if (!isRecord(value)) return {}
   const result: Record<string, BindingEntry> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    if (!isRecord(entry)) continue
+    const repoId = entry['repoId']
+    if (repoId !== null && typeof repoId !== 'string') continue
+    const updatedAt = typeof entry['updatedAt'] === 'string' ? entry['updatedAt'] : new Date(0).toISOString()
+    result[key] = {
+      repoId,
+      injectMemoryPrompt: typeof entry['injectMemoryPrompt'] === 'boolean' ? entry['injectMemoryPrompt'] : true,
+      injectOverview: typeof entry['injectOverview'] === 'boolean' ? entry['injectOverview'] : true,
+      updatedAt,
+    }
+  }
+  return result
+}
+
+function normalizeDefaults(value: unknown): Record<string, WorkspaceDefaultEntry> {
+  if (!isRecord(value)) return {}
+  const result: Record<string, WorkspaceDefaultEntry> = {}
   for (const [key, entry] of Object.entries(value)) {
     if (!isRecord(entry)) continue
     const repoId = entry['repoId']
@@ -161,8 +179,8 @@ export class StateStore {
     this.data = {
       repositories: normalizeRepositories(repositoryDoc['repositories']),
       credentials: normalizeCredentials(credentialDoc['credentials']),
-      bindings: normalizeEntries(bindingDoc['bindings']),
-      defaults: normalizeEntries(defaultDoc['defaults']),
+      bindings: normalizeBindings(bindingDoc['bindings']),
+      defaults: normalizeDefaults(defaultDoc['defaults']),
     }
     this.loaded = true
   }

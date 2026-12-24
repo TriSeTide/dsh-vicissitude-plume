@@ -10,7 +10,7 @@ import type { CredentialDraft, CredentialView, HostSnapshot, RepoView, SyncState
 import { messageOf, REPO_STATUS_KEYS } from './api.ts'
 import { notifyChanged, subscribeChanged } from './events.ts'
 import type { VicissitudePlumeLocaleKey } from './locales.ts'
-import { DEFAULT_WIKI_MEMORY_PROMPT, MAX_WIKI_MEMORY_PROMPT_LENGTH } from '../prompt.ts'
+import { DEFAULT_WIKI_MEMORY_PROMPT } from '../prompt.ts'
 
 export interface SettingsPageInjected { readonly api: VicissitudePlumeApi }
 export type SettingsPageProps = PropsRuntime<'settings.section'> & PropsLocale<'vicissitudePlume'> & InjectFace<SettingsPageInjected>
@@ -277,7 +277,6 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
   const [secretValue, setSecretValue] = useState('')
   const [loginBusyId, setLoginBusyId] = useState<string | null>(null)
   const [promptRepoId, setPromptRepoId] = useState<string | null>(null)
-  const [promptEnabled, setPromptEnabled] = useState(true)
   const [promptText, setPromptText] = useState('')
   const mounted = useRef(true)
   const loginBusyRef = useRef(false)
@@ -401,7 +400,6 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
 
   const openPromptEditor = (repo: RepoView): void => {
     setPromptRepoId(repo.repoId)
-    setPromptEnabled(repo.prompt.enabled)
     setPromptText(repo.prompt.text)
     setError(undefined)
   }
@@ -412,7 +410,7 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
   const submitPrompt = async (): Promise<void> => {
     if (busy !== undefined || promptRepoId === null) return
     const repoId = promptRepoId
-    const next = await run('prompt', () => api.setRepoPrompt(repoId, { enabled: promptEnabled, text: promptText }, new AbortController().signal), 'memoryPromptSaved')
+    const next = await run('prompt', () => api.setRepoPrompt(repoId, { text: promptText }, new AbortController().signal), 'memoryPromptSaved')
     if (next !== undefined) setPromptRepoId(null)
   }
 
@@ -473,12 +471,6 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
   const credentialBusy = busy !== undefined || loginBusyId !== null
   const promptRepo = promptRepoId === null ? undefined : snapshot?.repos.find(repo => repo.repoId === promptRepoId)
   const promptOpen = promptRepoId !== null && promptRepo !== undefined
-  const promptTooLong = promptText.length > MAX_WIKI_MEMORY_PROMPT_LENGTH
-  const promptRequired = promptEnabled && promptText.trim() === ''
-  const promptInvalid = promptTooLong || promptRequired
-  const promptValidationMessage = promptRequired
-    ? t('memoryPromptRequired')
-    : promptTooLong ? t('memoryPromptTooLong').replace('{max}', String(MAX_WIKI_MEMORY_PROMPT_LENGTH)) : undefined
 
   return (
     <div style={styles.shell}>
@@ -693,41 +685,29 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
         >
           {error === undefined ? null : <div role="alert" style={styles.error}>{t('actionFailed')}: {error}</div>}
           <p style={styles.muted}>{t('memoryPromptScope').replace('{name}', promptRepo.name)}</p>
-          <label style={{ ...styles.row, fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' }}>
-            <input
-              type="checkbox"
-              checked={promptEnabled}
-              disabled={busy !== undefined}
-              onChange={event => setPromptEnabled(event.target.checked)}
-            />{t('memoryPromptEnabled')}
-          </label>
-          <p style={styles.muted}>{t('memoryPromptEnabledHint')}</p>
           <label style={{ ...styles.field, flex: '1 1 100%' }}>
             <span>{t('memoryPromptText')}</span>
             <textarea
               style={{ ...inputStyle(), minHeight: '220px', resize: 'vertical', fontFamily: 'inherit', lineHeight: '1.5' }}
               value={promptText}
               disabled={busy !== undefined}
-              aria-required={promptEnabled ? true : undefined}
-              aria-invalid={promptInvalid ? true : undefined}
               aria-describedby="vicissitude-plume-prompt-hint"
               onChange={event => setPromptText(event.target.value)}
             />
           </label>
           <p id="vicissitude-plume-prompt-hint" style={styles.muted}>{t('memoryPromptHint')}</p>
-          {promptValidationMessage === undefined ? null : <div role="alert" style={styles.error}>{promptValidationMessage}</div>}
           <div style={styles.row}>
             <button
               type="button"
               style={buttonStyle()}
               disabled={busy !== undefined}
               title={t('memoryPromptRestoreDefaultHint')}
-              onClick={() => { setPromptEnabled(true); setPromptText(DEFAULT_WIKI_MEMORY_PROMPT); setError(undefined) }}
+              onClick={() => { setPromptText(DEFAULT_WIKI_MEMORY_PROMPT); setError(undefined) }}
             >{t('memoryPromptRestoreDefault')}</button>
             <button
               type="button"
               style={buttonStyle()}
-              disabled={busy !== undefined || promptInvalid}
+              disabled={busy !== undefined}
               aria-busy={busy === 'prompt' ? true : undefined}
               onClick={() => { void submitPrompt() }}
             >{busy === 'prompt' ? <span style={styles.buttonBusy}><Spinner />{t('memoryPromptSaving')}</span> : t('save')}</button>
