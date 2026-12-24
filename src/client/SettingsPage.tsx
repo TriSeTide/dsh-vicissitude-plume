@@ -10,6 +10,7 @@ import type { CredentialDraft, CredentialView, HostSnapshot, RepoView, SyncState
 import { messageOf, REPO_STATUS_KEYS } from './api.ts'
 import { notifyChanged, subscribeChanged } from './events.ts'
 import type { VicissitudePlumeLocaleKey } from './locales.ts'
+import { DEFAULT_WIKI_MEMORY_PROMPT, MAX_WIKI_MEMORY_PROMPT_LENGTH } from '../prompt.ts'
 
 export interface SettingsPageInjected { readonly api: VicissitudePlumeApi }
 export type SettingsPageProps = PropsRuntime<'settings.section'> & PropsLocale<'vicissitudePlume'> & InjectFace<SettingsPageInjected>
@@ -182,7 +183,7 @@ function CredentialGuideDialog(props: { readonly t: SettingsPageProps['t']; read
 function RepoRow(props: {
   repo: RepoView; t: SettingsPageProps['t']; busy: string | undefined;
   credentialName: (id: string | null) => string;
-  onEdit: () => void; onDelete: () => void; onRetry: () => void; onRetryBranch: (branch: string) => void; onRepair: () => void; onTest: () => void; testResult?: { ok: boolean; message: string } | undefined;
+  onEdit: () => void; onPrompt: () => void; onDelete: () => void; onRetry: () => void; onRetryBranch: (branch: string) => void; onRepair: () => void; onTest: () => void; testResult?: { ok: boolean; message: string } | undefined;
 }): ReactNode {
   const { repo, t, busy } = props
   const availableBranches = repo.availableBranches ?? []
@@ -245,6 +246,7 @@ function RepoRow(props: {
           ? <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={props.onRetry}>{busy === 'retry' ? t('syncing') : t('retrySync')}</button>
           : null}
         <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={props.onDelete}>{t('delete')}</button>
+        <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={props.onPrompt}>{t('memoryPrompt')}</button>
       </div>
       {props.testResult === undefined ? null : (
         <div style={props.testResult.ok ? styles.notice : styles.error}>
@@ -274,6 +276,9 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
   const [secretEditorId, setSecretEditorId] = useState<string | null>(null)
   const [secretValue, setSecretValue] = useState('')
   const [loginBusyId, setLoginBusyId] = useState<string | null>(null)
+  const [promptRepoId, setPromptRepoId] = useState<string | null>(null)
+  const [promptEnabled, setPromptEnabled] = useState(true)
+  const [promptText, setPromptText] = useState('')
   const mounted = useRef(true)
   const loginBusyRef = useRef(false)
 
@@ -394,6 +399,23 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
     if (ok !== undefined) resetRepoForm()
   }
 
+  const openPromptEditor = (repo: RepoView): void => {
+    setPromptRepoId(repo.repoId)
+    setPromptEnabled(repo.prompt.enabled)
+    setPromptText(repo.prompt.text)
+    setError(undefined)
+  }
+  const closePromptEditor = (): void => {
+    setPromptRepoId(null)
+    setError(undefined)
+  }
+  const submitPrompt = async (): Promise<void> => {
+    if (busy !== undefined || promptRepoId === null) return
+    const repoId = promptRepoId
+    const next = await run('prompt', () => api.setRepoPrompt(repoId, { enabled: promptEnabled, text: promptText }, new AbortController().signal), 'memoryPromptSaved')
+    if (next !== undefined) setPromptRepoId(null)
+  }
+
   const resetCredentialForm = (): void => {
     setShowCredentialForm(false)
     setEditingCredentialId(null)
@@ -449,6 +471,14 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
 
   if (loading && snapshot === undefined) return <div style={styles.muted}>{t('loading')}</div>
   const credentialBusy = busy !== undefined || loginBusyId !== null
+  const promptRepo = promptRepoId === null ? undefined : snapshot?.repos.find(repo => repo.repoId === promptRepoId)
+  const promptOpen = promptRepoId !== null && promptRepo !== undefined
+  const promptTooLong = promptText.length > MAX_WIKI_MEMORY_PROMPT_LENGTH
+  const promptRequired = promptEnabled && promptText.trim() === ''
+  const promptInvalid = promptTooLong || promptRequired
+  const promptValidationMessage = promptRequired
+    ? t('memoryPromptRequired')
+    : promptTooLong ? t('memoryPromptTooLong').replace('{max}', String(MAX_WIKI_MEMORY_PROMPT_LENGTH)) : undefined
 
   return (
     <div style={styles.shell}>
@@ -457,7 +487,7 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
         <div><h2 style={styles.title}>{t('title')}</h2><p style={styles.muted}>{t('subtitle')}</p></div>
         <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={() => { void load() }}>{t('refresh')}</button>
       </div>
-      {error === undefined || showRepoForm || showCredentialForm ? null : <div role="alert" style={styles.error}>{t('actionFailed')}: {error}</div>}
+      {error === undefined || showRepoForm || showCredentialForm || promptOpen ? null : <div role="alert" style={styles.error}>{t('actionFailed')}: {error}</div>}
       {loginBusyId === null ? null : (
         <div role="status" aria-live="polite" aria-busy="true" style={styles.notice}>
           <span style={styles.buttonBusy}><Spinner />{t('loginPending')}</span>
@@ -476,6 +506,7 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
             credentialName={credentialName}
             testResult={repoTests[repo.repoId]}
             onEdit={() => openEditRepo(repo)}
+            onPrompt={() => openPromptEditor(repo)}
             onDelete={() => { if (window.confirm(t('deleteRepoConfirm'))) void run('delete', () => api.deleteRepo(repo.repoId, new AbortController().signal), 'repoDeleted') }}
             onRetry={() => { void run('retry', () => api.retrySync(repo.repoId, new AbortController().signal), 'actionDone') }}
             onRetryBranch={(branch) => { void run('retry:' + branch, () => api.retrySync(repo.repoId, new AbortController().signal, branch), 'actionDone') }}
@@ -649,6 +680,59 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
               <button type="button" style={buttonStyle()} disabled={credentialBusy || credentialForm.name.trim() === '' || (credentialForm.type === 'https' && credentialForm.username.trim() === '')} onClick={() => { void submitCredential() }}>{t('save')}</button>
               <button type="button" style={buttonStyle()} disabled={credentialBusy} onClick={closeCredentialForm}>{t('cancel')}</button>
             </div>
+        </ModalDialog>
+      ) : null}
+      {promptOpen ? (
+        <ModalDialog
+          t={t}
+          titleId="vicissitude-plume-prompt-title"
+          title={t('memoryPrompt')}
+          busy={busy !== undefined}
+          width="min(720px, 100%)"
+          onClose={closePromptEditor}
+        >
+          {error === undefined ? null : <div role="alert" style={styles.error}>{t('actionFailed')}: {error}</div>}
+          <p style={styles.muted}>{t('memoryPromptScope').replace('{name}', promptRepo.name)}</p>
+          <label style={{ ...styles.row, fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' }}>
+            <input
+              type="checkbox"
+              checked={promptEnabled}
+              disabled={busy !== undefined}
+              onChange={event => setPromptEnabled(event.target.checked)}
+            />{t('memoryPromptEnabled')}
+          </label>
+          <p style={styles.muted}>{t('memoryPromptEnabledHint')}</p>
+          <label style={{ ...styles.field, flex: '1 1 100%' }}>
+            <span>{t('memoryPromptText')}</span>
+            <textarea
+              style={{ ...inputStyle(), minHeight: '220px', resize: 'vertical', fontFamily: 'inherit', lineHeight: '1.5' }}
+              value={promptText}
+              disabled={busy !== undefined}
+              aria-required={promptEnabled ? true : undefined}
+              aria-invalid={promptInvalid ? true : undefined}
+              aria-describedby="vicissitude-plume-prompt-hint"
+              onChange={event => setPromptText(event.target.value)}
+            />
+          </label>
+          <p id="vicissitude-plume-prompt-hint" style={styles.muted}>{t('memoryPromptHint')}</p>
+          {promptValidationMessage === undefined ? null : <div role="alert" style={styles.error}>{promptValidationMessage}</div>}
+          <div style={styles.row}>
+            <button
+              type="button"
+              style={buttonStyle()}
+              disabled={busy !== undefined}
+              title={t('memoryPromptRestoreDefaultHint')}
+              onClick={() => { setPromptEnabled(true); setPromptText(DEFAULT_WIKI_MEMORY_PROMPT); setError(undefined) }}
+            >{t('memoryPromptRestoreDefault')}</button>
+            <button
+              type="button"
+              style={buttonStyle()}
+              disabled={busy !== undefined || promptInvalid}
+              aria-busy={busy === 'prompt' ? true : undefined}
+              onClick={() => { void submitPrompt() }}
+            >{busy === 'prompt' ? <span style={styles.buttonBusy}><Spinner />{t('memoryPromptSaving')}</span> : t('save')}</button>
+            <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={closePromptEditor}>{t('cancel')}</button>
+          </div>
         </ModalDialog>
       ) : null}
       {showCredentialGuide ? <CredentialGuideDialog t={t} onClose={() => setShowCredentialGuide(false)} /> : null}

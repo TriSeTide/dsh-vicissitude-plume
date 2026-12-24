@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { normalizeStoredPrompt } from './prompt.ts'
 import type { BindingEntry, CredentialMeta, RepositoryRecord, SyncState } from './types.ts'
 
 export interface StateData {
@@ -81,6 +82,7 @@ function normalizeRepositories(value: unknown): RepositoryRecord[] {
           : null,
       sync: normalizeSync(sync),
       branchSync,
+      prompt: normalizeStoredPrompt(entry['prompt']),
     })
   }
   return result

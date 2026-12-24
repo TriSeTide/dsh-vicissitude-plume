@@ -11,6 +11,20 @@ export interface PendingReconcile {
   readonly newHead: string
 }
 
+/** Per-repository system prompt configuration. */
+export interface RepositoryPrompt {
+  /** Whether the selected repository's prompt is injected into a Session. */
+  readonly enabled: boolean
+  /** Prompt text; required to be non-blank while enabled when saved through the plugin. */
+  readonly text: string
+}
+
+/** Partial prompt patch accepted by repository updates. */
+export interface RepositoryPromptPatch {
+  readonly enabled?: boolean
+  readonly text?: string
+}
+
 /** Persistent, secret-free configuration and last known sync state of one Wiki. */
 export interface RepositoryRecord {
   readonly repoId: string
@@ -37,6 +51,8 @@ export interface RepositoryRecord {
   readonly sync: SyncState
   /** Per-branch sync state for non-default branches. The default branch keeps using `sync` for compatibility. */
   readonly branchSync: Readonly<Record<string, SyncState>>
+  /** Memory prompt injected only while this repository is selected by a Session. */
+  readonly prompt: RepositoryPrompt
 }
 
 export interface SyncState {
@@ -102,6 +118,7 @@ export interface RepositoryPatch {
   branch?: string
   credentialRef?: string | null
   autoPush?: boolean
+  prompt?: RepositoryPromptPatch
 }
 
 export const WIKI_TOOL_NAMES = ['wiki_search', 'wiki_read', 'wiki_commit', 'wiki_history', 'wiki_lint'] as const

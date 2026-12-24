@@ -11,6 +11,7 @@ import { join, resolve as resolvePath } from 'node:path'
 import { realpath } from 'node:fs/promises'
 import { WikiError, errorCode, errorMessage } from '../errors.ts'
 import { nowIso, type StateStore } from '../state.ts'
+import { defaultRepositoryPrompt, mergeRepositoryPrompt } from '../prompt.ts'
 import type {
   PendingReconcile, RepositoryInput, RepositoryPatch, RepositoryRecord, RepoView, SyncState,
 } from '../types.ts'
@@ -311,6 +312,7 @@ export class RepoManager {
         legacyFingerprintBranch: branch,
         credentialRef: basics.credentialRef, autoPush: basics.autoPush, formatVersion: 1,
         createdAt: now, updatedAt: now, recovery: null, pendingReconcile: null, sync: { ...EMPTY_SYNC }, branchSync: {},
+        prompt: defaultRepositoryPrompt(),
       }
       await this.deps.store.mutate((draft) => { draft.repositories.push(record) })
       void created
@@ -334,6 +336,7 @@ export class RepoManager {
       legacyFingerprintBranch: branch,
       credentialRef: basics.credentialRef, autoPush: basics.autoPush, formatVersion: 1,
       createdAt: now, updatedAt: now, recovery: null, pendingReconcile: null, sync: { ...EMPTY_SYNC }, branchSync: {},
+      prompt: defaultRepositoryPrompt(),
     }
     const runner = this.gitFor(record)
     let registered = false
@@ -422,6 +425,12 @@ export class RepoManager {
       const index = draft.repositories.findIndex(repo => repo.repoId === repoId)
       if (index === -1) throw new WikiError('WIKI_REPO_UNAVAILABLE', `Wiki repository is unavailable: ${repoId}`)
       const current = draft.repositories[index]!
+      let prompt = current.prompt
+      if (patch.prompt !== undefined) {
+        const validated = mergeRepositoryPrompt(current.prompt, patch.prompt)
+        if (!validated.ok) throw new WikiError('WIKI_INVALID_INPUT', validated.message)
+        prompt = validated.prompt
+      }
       let sync = current.sync
       let branchSync = current.branchSync ?? {}
       if (branch !== undefined && branch !== current.branch) {
@@ -438,6 +447,7 @@ export class RepoManager {
         ...(patch.credentialRef === undefined ? {} : { credentialRef: patch.credentialRef === '' ? null : patch.credentialRef }),
         ...(patch.autoPush === undefined ? {} : { autoPush: patch.autoPush }),
         ...(branch === undefined ? {} : { sync, branchSync }),
+        prompt,
         updatedAt: nowIso(),
       }
       if (patch.location !== undefined && patch.location.trim() !== current.location) {

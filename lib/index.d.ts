@@ -28,5 +28,7 @@ export declare const Config: z<Config>;
 export declare function apply(ctx: Context, config: Config): Promise<void>;
 export { VicissitudePlumeService } from './service.ts';
 export { WIKI_TOOL_NAMES, WIKI_TOOL_NAME_ZH } from './types.ts';
+export { DEFAULT_WIKI_MEMORY_PROMPT, MAX_WIKI_MEMORY_PROMPT_LENGTH } from './prompt.ts';
+export type { RepositoryPrompt } from './types.ts';
 export { WikiError } from './errors.ts';
 //# sourceMappingURL=index.d.ts.map

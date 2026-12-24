@@ -4,7 +4,7 @@
 
 ## What this plugin is
 
-A standalone plugin that installs into any DSH profile. Configure one or more Git-backed Wiki repositories in Settings; after a session picks its Wiki from the top picker, the model can search, read, commit and lint pages through five ordinary tools. You can also inspect pages, links, sources and history in the read-only browser in the left sidebar.
+A standalone plugin that installs into any DSH profile. Configure one or more Git-backed Wiki repositories in Settings; after a session picks its Wiki from the top picker, the model can search, read, commit and lint pages through five ordinary tools and receives that repository's long-term memory guidance in its system prompt. You can also inspect pages, links, sources and history in the read-only browser in the left sidebar.
 
 The authoritative text is `wiki/**.md` in the repository and the history is in Git. SQLite is only a disposable, rebuildable search cache per repository and branch. The plugin does not create memory sessions, manage presets, or depend on other ElyH plugins.
 
@@ -31,8 +31,15 @@ The authoritative text is `wiki/**.md` in the repository and the history is in G
 
 - Add, edit or delete multiple Wiki repositories in **Settings → Wiki memory**, using an absolute local path or a remote Git URL.
 - A compact Wiki dropdown sits in the top option row of a blank new session and in the right side of an existing session's header; the default is **Do not use a Wiki**. A new session inherits its workspace's last selection.
-- A selection takes effect from the next model step. Sessions without a selected repository do not see the five Wiki tools.
+- A selection takes effect from the next model step; an enabled memory prompt for that repository is injected on the same step boundary. Sessions without a selected repository do not see the five Wiki tools and receive no prompt.
 - Empty repositories can be initialized to the `llm-wiki.json` layout; existing valid Wiki repositories attach directly; non-empty ordinary Git repositories are never overwritten.
+
+### Memory prompt
+
+- Each Wiki repository stores its own editable **memory prompt** and enable switch. It is enabled by default with the built-in “Wiki long-term memory” text; old state without this field loads with those defaults. Stored prompts that are blank while enabled or exceed the length limit fall back to the default text, while disabled custom or empty text within the limit is preserved.
+- A **Memory prompt** button sits to the right of **Delete** on every repository card in Settings. Its dialog allows enabling or disabling, multiline editing, restoring the default, saving and cancelling; the host rejects blank text while enabled and enforces a length limit.
+- Only while a Session selects that repository **and** the prompt is enabled is the text injected into the system prompt through DSH's official `systemPrompt` Agent-scoped section. Unselected sessions, disabled prompts and disposed plugins inject nothing. The prompt is never written into a repository, sent as a user message or routed through `agent.inject`. It applies at session start (including new sessions inheriting a workspace selection), and DSH rebuilds the system head from the active section after context compaction, so the prompt remains present.
+- After editing text/switch or changing the selected repository, the next model step uses the new selection for both prompt assembly and tool gating: another repository replaces the text, and **Do not use a Wiki** withdraws the prompt and hides the five tools.
 
 ### Five model tools
 
@@ -111,11 +118,11 @@ The package mounts through the `elysia-vicissitude-plume` bundle row; its config
 
 | Field | Type | Description |
 |---|---|---|
-| `stateDir` | Absolute path (required) | Plugin state directory, default `dshHomePath('vicissitude-plume')`; stores repository config, credential metadata, session bindings and workspace defaults. |
+| `stateDir` | Absolute path (required) | Plugin state directory, default `dshHomePath('vicissitude-plume')`; stores repository config (including each repository's memory prompt), credential metadata, session bindings and workspace defaults. |
 
 Configure repositories and credentials in **Settings → Wiki memory**:
 
-- Repository: name, local path or remote URL, **default branch**, Git credential and auto-push after commit.
+- Repository: name, local path or remote URL, **default branch**, Git credential, auto-push after commit, and the card's **Memory prompt** configuration (enable switch and multiline text, with restore default).
 - HTTPS credential: required username, optional Git server address, and an access token/password; SSH uses ssh-agent.
 - If the remote needs a token, follow the link under the credential section to open the token guide.
 - Wiki repository layout: `llm-wiki.json` (`format: "llm-wiki"`, `version: 1`), `wiki/**.md`, optional `sources/*.json` and `raw/`, and a `.gitignore` excluding `.cache/`.
@@ -124,20 +131,21 @@ Configure repositories and credentials in **Settings → Wiki memory**:
 
 1. Open **Settings → Wiki memory**, choose **Add repository**, fill in a name and an absolute local path or remote Git URL, choose the default branch, credential and auto-push options, then save. An empty repository is initialized with the minimal Wiki structure and a first commit.
 2. Pick the Wiki from the top picker on a blank new session or the Wiki-icon menu on the right of an existing session header (or choose **Do not use a Wiki**).
-3. With a repository selected, the model can call `wiki_search`, `wiki_read`, `wiki_commit`, `wiki_history` and `wiki_lint` from its next step. All five default to the repository default branch; pass `branch` on a tool call to target any existing local branch.
-4. To let the model create a new branch, call `wiki_commit` with both `branch` and `createBranch: true`.
-5. Open **Wiki browser** in the left sidebar to inspect any branch read-only—pages, search results, sources, history and lint. To edit, use `wiki_commit` or edit the Git repository directly.
+3. With a repository selected, the model can call `wiki_search`, `wiki_read`, `wiki_commit`, `wiki_history` and `wiki_lint` from its next step and receives that repository's enabled memory prompt in its system prompt. All five default to the repository default branch; pass `branch` on a tool call to target any existing local branch.
+4. Click **Memory prompt** on the repository card in Settings to edit the text or turn it off; **Restore default** re-enables the prompt and restores the default text. Sessions selecting that repository see saved changes from a later step.
+5. To let the model create a new branch, call `wiki_commit` with both `branch` and `createBranch: true`.
+6. Open **Wiki browser** in the left sidebar to inspect any branch read-only—pages, search results, sources, history and lint. To edit, use `wiki_commit` or edit the Git repository directly.
 
 ## Data and permissions
 
 - **Source and history**: `wiki/**.md` is the only Markdown source and Git commits hold version history. `llm-wiki.json` identifies the repository format; `sources/` and `raw/` hold source metadata and raw material that `wiki_commit` can write atomically with `createSource` and `rawContent`.
 - **Derived cache**: each repository/branch search index under `.cache/llm-wiki/` can be deleted and rebuilt automatically. This release does not generate `log.md`, `catalog.json` or a standalone links table; links and backlinks are parsed from the target branch HEAD on demand.
-- **Plugin state**: `repositories.json`, `credentials.json`, `session-bindings.json` and `workspace-defaults.json` under `stateDir` hold configuration, metadata and bindings only—never access tokens or passwords.
+- **Plugin state**: `repositories.json`, `credentials.json`, `session-bindings.json` and `workspace-defaults.json` under `stateDir` hold configuration, metadata and bindings only—never access tokens or passwords. Each repository's `prompt: { enabled, text }` lives in `repositories.json`; it is never written into the Wiki repository.
 - **Credentials**: HTTPS tokens/passwords live only in the DSH credentials service. SSH uses ssh-agent and stores no password. Account details in URLs are redacted from display and errors.
 - **Write boundary**: only `wiki_commit` writes repositories; a commit atomically updates the target branch and never touches the worktree for a branch that is not currently checked out. `wiki_lint` and all other reading tools modify no pages.
 - **Permissions**: follows DSH and local filesystem permissions; no custom role system. Sessions with no selected repository hide and reject the five tools via the standard session tool filter without changing other plugins' per-tool switches.
 - **Scope**: no cross-repository search or links, automatic pull/merge/rebase, force push or automatic identity configuration. Diverged remotes, validation failures and conflicts stop and report. Apart from auto-push after commit and the Git operations described here, the plugin uses no extra network services or polling.
-- **Disable or uninstall**: unregisters the five global tools, session filters, event/RPC handlers and UI entries; repository files, plugin state and session bindings remain and resume after remounting.
+- **Disable or uninstall**: unregisters the five global tools, session filters, every live Agent's memory-prompt section, event/RPC handlers and UI entries; repository files, plugin state (including prompt configuration) and session bindings remain and resume after remounting.
 
 ## Development
 
@@ -149,9 +157,9 @@ pnpm run build
 pnpm run bundle
 ```
 
-- Host entry: `src/index.ts`; Host modules live under `src/repo/`, `src/session/`, `src/wiki/`, plus `src/service.ts` and `src/tools.ts`.
+- Host entry: `src/index.ts`; Host modules live under `src/repo/`, `src/session/` (including `prompt-injection.ts`), `src/wiki/`, plus `src/service.ts`, `src/tools.ts` and `src/prompt.ts`.
 - Web Client: `src/client/`. `pnpm run build` compiles the Host into `lib/`; `pnpm run bundle` emits `lib/client.js` using the bundled DSH Client build preset.
-- Tests use real Git repositories, bare remotes, Cordis contexts, the real DSH ToolsService/AgentLoop and jsdom client interactions, covering multi-repository initialization, credentials, session bindings and tool availability, atomic commits/recovery, multi-branch cache and sync, the browser page and settings dialogs.
+- Tests use real Git repositories, bare remotes, Cordis contexts, the real DSH ToolsService/AgentLoop and jsdom client interactions, covering multi-repository initialization, credentials, session bindings and tool availability, real DSH `systemPrompt` Agent-scoped injection and disposal cleanup, default-prompt migration and validation, atomic commits/recovery, multi-branch cache and sync, the browser page and settings dialogs.
 
 ## 中文
 

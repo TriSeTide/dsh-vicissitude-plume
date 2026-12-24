@@ -4,7 +4,7 @@
 
 ## 这个插件是什么
 
-一个可直接安装进任意 DSH profile 的多仓库 Wiki 记忆插件。你在设置里接入多个 Git 仓库；每个会话在顶部选择当前 Wiki 后，模型就能通过五个普通工具搜索、阅读、提交和检查页面。你也可以在左侧栏的只读浏览页里查页面、链接、来源和历史。
+一个可直接安装进任意 DSH profile 的多仓库 Wiki 记忆插件。你在设置里接入多个 Git 仓库；每个会话在顶部选择当前 Wiki 后，模型就能通过五个普通工具搜索、阅读、提交和检查页面，并在系统提示词中收到该仓库的长期记忆指引。你也可以在左侧栏的只读浏览页里查页面、链接、来源和历史。
 
 记忆原文以仓库中的 `wiki/**.md` 为准，历史由 Git 保存；SQLite 只是每仓库、每分支可删除、可重建的搜索缓存。插件不创建记忆会话、不管理预设，也不依赖其它 ElyH 插件。
 
@@ -31,8 +31,15 @@
 
 - 在「设置 → Wiki 记忆」添加、编辑或删除多个 Wiki 仓库，可使用本地绝对路径或远程 Git 地址。
 - 空白新会话页顶部和已有会话标题栏右侧各有一个 Wiki 下拉选择器；默认「不使用 Wiki」，新会话继承同一工作区上次的选择。
-- 选中的仓库在下一个模型步骤生效。未选库的会话看不到五个 Wiki 工具。
+- 选中的仓库在下一个模型步骤生效；该仓库启用的记忆提示词也按同一步骤边界注入系统提示词。未选库的会话看不到五个 Wiki 工具，也不会注入提示词。
 - 空仓库可按 `llm-wiki.json` 规范初始化；已有合法 Wiki 仓库可直接接入；非空普通 Git 仓库不会被强行改写。
+
+### 记忆提示词
+
+- 每个 Wiki 仓库独立保存一段可编辑的**记忆提示词**和启用开关，默认启用且预置「Wiki 长期记忆」默认文本；旧状态缺少该字段时自动按默认值加载；存储中启用但空白或超长的提示词会回退默认文本，关闭状态的自定义/空文本（不超过上限）保留。
+- 设置页每个仓库卡片的「删除」右侧有「记忆提示词」按钮，打开弹窗即可启用/关闭、多行编辑、恢复默认、保存或取消；保存前会校验启用时文本非空且长度有上限。
+- 只有**当前会话选中了该仓库且提示词启用**时，才通过 DSH 官方 `systemPrompt` 的 Agent 作用域 section 注入系统提示词；未选库、关闭或插件卸载后不注入。它不写入仓库、不作为用户消息发送，也不走 `agent.inject`。会话开始时（含继承工作区选库的新会话）即生效；上下文压缩后的下一次模型尝试由 DSH 按当前活跃 section 重建系统头，提示词仍然保留。
+- 修改文本/开关或切换选库后，下一个模型步骤的提示词组装与工具门控使用同一新选择；切换为另一个仓库会替换文本，切换为「不使用 Wiki」会撤回提示词并隐藏五个工具。
 
 ### 五个模型工具
 
@@ -111,11 +118,11 @@ dsh plugin --profile <profile> add link:/absolute/path/to/vicissitude-plume
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `stateDir` | 绝对路径（必填） | 插件状态目录，默认 `dshHomePath('vicissitude-plume')`，保存仓库配置、凭据元数据、会话绑定和工作区最近选择。 |
+| `stateDir` | 绝对路径（必填） | 插件状态目录，默认 `dshHomePath('vicissitude-plume')`，保存仓库配置（含每个仓库的记忆提示词）、凭据元数据、会话绑定和工作区最近选择。 |
 
 仓库与凭据在「设置 → Wiki 记忆」中配置：
 
-- 仓库：名称、本地路径或远程 URL、**默认分支**、Git 凭据、提交后自动 push。
+- 仓库：名称、本地路径或远程 URL、**默认分支**、Git 凭据、提交后自动 push，以及仓库卡片上的「记忆提示词」配置（启用开关与多行文本，可恢复默认）。
 - HTTPS 凭据：用户名（必填）、可选的 Git 服务器地址和访问令牌/密码；SSH 使用 ssh-agent。
 - 如果远程登录需要 Token，按凭据区标题下的链接打开获取 Token 教程。
 - Wiki 仓库布局：`llm-wiki.json`（`format: "llm-wiki"`、`version: 1`）、`wiki/**.md`、可选 `sources/*.json` 与 `raw/`、排除 `.cache/` 的 `.gitignore`。
@@ -124,20 +131,21 @@ dsh plugin --profile <profile> add link:/absolute/path/to/vicissitude-plume
 
 1. 打开 DSH「设置 → Wiki 记忆」，点「添加仓库」，填写名称和本地绝对路径或远程 Git URL，选择默认分支、凭据与自动 push，保存；空仓库会初始化最小 Wiki 结构并生成首个提交。
 2. 在空白新会话页顶部选项行，或在已有会话顶部标题栏右侧的 Wiki 图标菜单中，选择要使用的仓库（或「不使用 Wiki」）。
-3. 选库后，模型可在下一个步骤调用 `wiki_search`、`wiki_read`、`wiki_commit`、`wiki_history`、`wiki_lint`。五个工具默认作用于仓库的默认分支；在工具参数中传 `branch` 可操作任一已有本地分支。
-4. 要让模型创建新分支，需在 `wiki_commit` 中同时传 `branch` 和 `createBranch: true`。
-5. 打开左侧栏「Wiki 浏览」可按分支只读查看页面、搜索结果、来源、历史与 lint；如需改写，直接编辑仓库文件或用 `wiki_commit`。
+3. 选库后，模型可在下一个步骤调用 `wiki_search`、`wiki_read`、`wiki_commit`、`wiki_history`、`wiki_lint`，并在系统提示词中收到该仓库已启用的记忆提示词。五个工具默认作用于仓库的默认分支；在工具参数中传 `branch` 可操作任一已有本地分支。
+4. 在设置页该仓库卡片点击「记忆提示词」可修改文本或关闭开关；恢复默认会重新启用并恢复默认文本。保存后已选该库的会话在后续步骤看到新内容。
+5. 要让模型创建新分支，需在 `wiki_commit` 中同时传 `branch` 和 `createBranch: true`。
+6. 打开左侧栏「Wiki 浏览」可按分支只读查看页面、搜索结果、来源、历史与 lint；如需改写，直接编辑仓库文件或用 `wiki_commit`。
 
 ## 数据与权限
 
 - **原文与历史**：`wiki/**.md` 是唯一正文来源，Git 提交是版本历史。`llm-wiki.json` 标识仓库格式；`sources/`、`raw/` 用于保存来源元数据和原始材料，可由 `wiki_commit` 的 `createSource` 与 `rawContent` 原子写入。
 - **派生缓存**：每个仓库/分支的 `.cache/llm-wiki/` 搜索索引可删除并自动重建；当前不实现 `log.md`、`catalog.json` 或独立链接表，链接/反链按需从目标分支 HEAD 解析。
-- **插件状态**：`stateDir` 下的 `repositories.json`、`credentials.json`、`session-bindings.json`、`workspace-defaults.json` 只保存配置、元数据和绑定，不保存访问令牌或密码。
+- **插件状态**：`stateDir` 下的 `repositories.json`、`credentials.json`、`session-bindings.json`、`workspace-defaults.json` 只保存配置、元数据和绑定，不保存访问令牌或密码；每个仓库的 `prompt: { enabled, text }` 保存在 `repositories.json` 中，不写入 Wiki 仓库。
 - **凭据**：HTTPS 的 Token/密码只存在 DSH credentials 服务中；SSH 不保存密码，使用 ssh-agent。URL 中的账号信息会在显示和错误信息中脱敏。
 - **写入边界**：只有 `wiki_commit` 会写仓库；一个提交原子更新目标分支，非当前检出分支不触碰工作区。`wiki_lint` 和其他读取工具不修改页面。
 - **权限**：沿用 DSH 与本机文件系统权限，不建立额外角色系统。未选库的会话经会话级工具过滤隐藏并拒绝五个工具，但不改变其它插件的逐项开关。
 - **范围**：不做跨仓库搜索/链接、自动 pull/merge/rebase、force push 或自动身份配置；远端分叉、校验失败和冲突都会停下并报告。除提交后的自动 push 与本章描述的 Git 操作外，插件不接入额外网络服务或轮询。
-- **停用与卸载**：注销五个全局工具、会话过滤、事件/RPC 与界面入口；仓库文件、插件状态与会话绑定保留，重新挂载后可继续使用。
+- **停用与卸载**：注销五个全局工具、会话过滤、每个 live Agent 作用域的记忆提示词 section、事件/RPC 与界面入口；仓库文件、插件状态（含提示词配置）与会话绑定保留，重新挂载后可继续使用。
 
 ## 开发
 
@@ -149,9 +157,9 @@ pnpm run build
 pnpm run bundle
 ```
 
-- Host 入口为 `src/index.ts`；Host 代码位于 `src/repo/`、`src/session/`、`src/wiki/`、`src/service.ts`、`src/tools.ts`。
+- Host 入口为 `src/index.ts`；Host 代码位于 `src/repo/`、`src/session/`（含 `prompt-injection.ts`）、`src/wiki/`、`src/service.ts`、`src/tools.ts`、`src/prompt.ts`。
 - Web Client 位于 `src/client/`；`pnpm run build` 编译 Host 到 `lib/`，`pnpm run bundle` 使用捆绑的 DSH Client 构建预设生成 `lib/client.js`。
-- 测试使用真实 Git 仓库、裸远程仓库、Cordis 上下文、真实 DSH ToolsService/AgentLoop 以及 jsdom 客户端交互；重点覆盖多仓库初始化、凭据、会话绑定与工具可见性、原子提交/恢复、多分支缓存与同步、浏览页和设置弹窗。
+- 测试使用真实 Git 仓库、裸远程仓库、Cordis 上下文、真实 DSH ToolsService/AgentLoop 以及 jsdom 客户端交互；重点覆盖多仓库初始化、凭据、会话绑定与工具可见性、真实 DSH `systemPrompt` 按 Agent 作用域注入与卸载清理、默认提示词迁移与校验、原子提交/恢复、多分支缓存与同步、浏览页和设置弹窗。
 
 ## English
 

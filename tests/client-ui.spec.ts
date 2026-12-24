@@ -6,6 +6,7 @@ import type { BrowseResult, CredentialLoginResult, CredentialView, HostSnapshot,
 import { VicissitudePlumeRemoteError } from '../src/client/api.ts'
 import { en, zh } from '../src/client/locales.ts'
 import { SettingsPage } from '../src/client/SettingsPage.tsx'
+import { DEFAULT_WIKI_MEMORY_PROMPT } from '../src/prompt.ts'
 import { RepoPicker } from '../src/client/RepoPicker.tsx'
 import { WikiBrowserPage } from '../src/client/WikiBrowserPage.tsx'
 
@@ -74,6 +75,14 @@ async function typeInto(input: HTMLInputElement, value: string): Promise<void> {
   })
 }
 
+async function typeIntoTextarea(textarea: HTMLTextAreaElement, value: string): Promise<void> {
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+    setter?.call(textarea, value)
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
 async function selectValue(select: HTMLSelectElement, value: string): Promise<void> {
   await act(async () => {
     const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
@@ -92,6 +101,14 @@ function fieldInput(container: HTMLElement, label: string): HTMLInputElement {
   const input = match?.querySelector('input')
   if (!(input instanceof HTMLInputElement)) throw new Error(`input not found: ${label}`)
   return input
+}
+
+function fieldTextarea(container: HTMLElement, label: string): HTMLTextAreaElement {
+  const labels = Array.from(container.querySelectorAll('label'))
+  const match = labels.find(labelElement => labelElement.querySelector('span')?.textContent === label)
+  const textarea = match?.querySelector('textarea')
+  if (!(textarea instanceof HTMLTextAreaElement)) throw new Error(`textarea not found: ${label}`)
+  return textarea
 }
 
 function dialogOf(container: HTMLElement): HTMLElement | null {
@@ -225,6 +242,7 @@ const existingRepo: RepoView = {
   createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', recovery: null,
   sync: { state: 'idle', lastError: null, lastErrorCode: null, lastAttemptAt: null, commitsAhead: 0 },
   branchSync: {}, availableBranches: ['main'],
+  prompt: { enabled: true, text: 'Existing memory prompt' },
   locationDisplay: '/wiki', initialized: true, currentBranch: 'main',
   head: '0123456789012345678901234567890123456789', dirty: false, ready: true,
   status: 'ready', lastError: null, commitsAhead: 0,
@@ -323,6 +341,178 @@ describe('repository save loading feedback', () => {
   })
 })
 
+describe('per-repository memory prompt settings dialog', () => {
+  const promptRepo: RepoView = { ...existingRepo, prompt: { enabled: true, text: 'Existing memory prompt' } }
+
+  it('opens from the card after Delete with accessible fields, traps focus, restores defaults, and cancels without saving', async () => {
+    let calls = 0
+    const api = stubApi({
+      state: async () => ({ ...emptySnapshot, repos: [promptRepo] }),
+      setRepoPrompt: async () => { calls += 1; return { ...emptySnapshot, repos: [promptRepo] } },
+    })
+    const container = await renderSettings(api)
+    const buttons = Array.from(container.querySelectorAll('button'))
+    const deleteIndex = buttons.findIndex(button => button.textContent?.trim() === zh.delete)
+    const promptIndex = buttons.findIndex(button => button.textContent?.trim() === zh.memoryPrompt)
+    expect(deleteIndex).toBeGreaterThanOrEqual(0)
+    expect(promptIndex).toBe(deleteIndex + 1)
+    const promptButton = buttons[promptIndex] as HTMLButtonElement
+    expect(promptButton.parentElement?.contains(buttons[deleteIndex]!)).toBe(true)
+    promptButton.focus()
+    await click(promptButton)
+
+    const dialog = dialogOf(container)!
+    expect(dialog).not.toBeNull()
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    expect(dialog.getAttribute('aria-labelledby')).toBe('vicissitude-plume-prompt-title')
+    expect(dialogHeading(container)).toBe(zh.memoryPrompt)
+    const checkbox = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    const textarea = fieldTextarea(dialog, zh.memoryPromptText)
+    expect(checkbox.checked).toBe(true)
+    expect(checkbox.closest('label')?.textContent).toBe(zh.memoryPromptEnabled)
+    expect(textarea.value).toBe('Existing memory prompt')
+    expect(textarea.getAttribute('aria-required')).toBe('true')
+    expect(document.activeElement).toBe(checkbox)
+    const describedBy = textarea.getAttribute('aria-describedby')
+    expect(describedBy).toBeTruthy()
+    expect(document.getElementById(describedBy!)?.textContent).toBe(zh.memoryPromptHint)
+    expect(dialog.textContent).toContain(zh.memoryPromptScope.replace('{name}', promptRepo.name))
+    expect(dialog.textContent).toContain(zh.memoryPromptEnabledHint)
+    expect(dialog.textContent).toContain(zh.memoryPromptHint)
+
+    // The shared ModalDialog keeps Tab/Shift+Tab inside the prompt dialog.
+    const dialogButtons = Array.from(dialog.querySelectorAll('button'))
+    const firstButton = dialogButtons[0]!
+    const lastButton = dialogButtons[dialogButtons.length - 1]!
+    firstButton.focus()
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })) })
+    expect(document.activeElement).toBe(lastButton)
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })) })
+    expect(document.activeElement).toBe(firstButton)
+
+    // Restore default resets both the text and the enabled state.
+    await typeIntoTextarea(textarea, 'Changed prompt')
+    await click(checkbox)
+    expect(checkbox.checked).toBe(false)
+    const restore = buttonsNamed(dialog, zh.memoryPromptRestoreDefault)[0]!
+    expect(restore.getAttribute('title')).toBe(zh.memoryPromptRestoreDefaultHint)
+    await click(restore)
+    expect(fieldTextarea(dialog, zh.memoryPromptText).value).toBe(DEFAULT_WIKI_MEMORY_PROMPT)
+    expect(checkbox.checked).toBe(true)
+    expect(checkbox.closest('label')?.textContent).toBe(zh.memoryPromptEnabled)
+
+    // Cancel closes without calling the RPC and returns focus to the card button.
+    await click(buttonsNamed(dialog, zh.cancel)[0]!)
+    expect(dialogOf(container)).toBeNull()
+    expect(calls).toBe(0)
+    expect(document.activeElement).toBe(promptButton)
+
+    // Escape also closes and restores focus.
+    await click(promptButton)
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(dialogOf(container)).toBeNull()
+    expect(document.activeElement).toBe(promptButton)
+
+    // Enabled prompt text may not be blank; disabled empty text is allowed.
+    await click(promptButton)
+    const reopened = dialogOf(container)!
+    const reopenedCheckbox = reopened.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    const reopenedTextarea = fieldTextarea(reopened, zh.memoryPromptText)
+    await click(reopenedCheckbox)
+    await typeIntoTextarea(reopenedTextarea, '   ')
+    expect(buttonsNamed(reopened, zh.save)[0]!.disabled).toBe(false)
+    await click(reopenedCheckbox)
+    expect(buttonsNamed(reopened, zh.save)[0]!.disabled).toBe(true)
+    expect(reopened.querySelector('[role="alert"]')?.textContent).toBe(zh.memoryPromptRequired)
+    expect(reopenedTextarea.getAttribute('aria-invalid')).toBe('true')
+    await typeIntoTextarea(reopenedTextarea, 'Valid prompt')
+    expect(reopened.querySelector('[role="alert"]')).toBeNull()
+    expect(reopenedTextarea.getAttribute('aria-invalid')).toBeNull()
+    expect(buttonsNamed(reopened, zh.save)[0]!.disabled).toBe(false)
+    await click(buttonsNamed(reopened, zh.cancel)[0]!)
+  })
+
+  it('saves enabled text with busy feedback, closes on success, and keeps input when the RPC fails', async () => {
+    const pending = deferred<HostSnapshot>()
+    const calls: { repoId: string; prompt: { enabled: boolean; text: string } }[] = []
+    let fail = true
+    const api = stubApi({
+      state: async () => ({ ...emptySnapshot, repos: [promptRepo] }),
+      setRepoPrompt: async (repoId, prompt) => {
+        calls.push({ repoId, prompt })
+        if (fail) throw new VicissitudePlumeRemoteError('vicissitudePlume/WIKI_INVALID_INPUT', 'prompt was rejected by host')
+        return await pending.promise
+      },
+    })
+    const container = await renderSettings(api)
+    const promptButton = buttonsNamed(container, zh.memoryPrompt)[0]!
+    promptButton.focus()
+    await click(promptButton)
+    let dialog = dialogOf(container)!
+    const checkbox = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    const textarea = fieldTextarea(dialog, zh.memoryPromptText)
+    await typeIntoTextarea(textarea, 'Edited prompt text')
+    await click(checkbox)
+    await click(buttonsNamed(dialog, zh.save)[0]!)
+    await waitFor(() => (dialog.textContent ?? '').includes('prompt was rejected by host'))
+    expect(calls[0]).toEqual({ repoId: 'repo_1', prompt: { enabled: false, text: 'Edited prompt text' } })
+    expect(dialogHeading(container)).toBe(zh.memoryPrompt)
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(zh.actionFailed)
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('vicissitudePlume/WIKI_INVALID_INPUT')
+    expect(checkbox.checked).toBe(false)
+    expect(fieldTextarea(dialog, zh.memoryPromptText).value).toBe('Edited prompt text')
+    const failedSave = buttonsNamed(dialog, zh.save)[0]!
+    expect(failedSave.disabled).toBe(false)
+    expect(failedSave.getAttribute('aria-busy')).toBeNull()
+    expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1)
+    expect(dialog.contains(dialog.querySelector('[role="alert"]'))).toBe(true)
+
+    fail = false
+    await click(checkbox)
+    await typeIntoTextarea(fieldTextarea(dialog, zh.memoryPromptText), 'Saved prompt text')
+    await click(buttonsNamed(dialog, zh.save)[0]!)
+    expect(calls[1]).toEqual({ repoId: 'repo_1', prompt: { enabled: true, text: 'Saved prompt text' } })
+    dialog = dialogOf(container)!
+    expect(dialog.getAttribute('aria-busy')).toBe('true')
+    const busySave = dialog.querySelector<HTMLButtonElement>('button[aria-busy="true"]')!
+    expect(busySave).not.toBeNull()
+    expect(busySave.disabled).toBe(true)
+    expect(busySave.getAttribute('aria-busy')).toBe('true')
+    expect(busySave.textContent).toContain(zh.memoryPromptSaving)
+    expect(busySave.querySelector('.vicissitude-plume-spinner')).not.toBeNull()
+    expect(buttonsNamed(dialog, zh.close)[0]!.disabled).toBe(true)
+    expect(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled).toBe(true)
+    expect(fieldTextarea(dialog, zh.memoryPromptText).disabled).toBe(true)
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(dialogOf(container)).not.toBeNull()
+
+    await act(async () => {
+      pending.resolve({ ...emptySnapshot, repos: [{ ...promptRepo, prompt: { enabled: true, text: 'Saved prompt text' } }] })
+      await pending.promise
+    })
+    await waitFor(() => dialogOf(container) === null)
+    expect(container.textContent).toContain(zh.memoryPromptSaved)
+    expect(document.activeElement).toBe(promptButton)
+  })
+
+  it('leaves the existing repository edit dialog payload free of prompt fields', async () => {
+    let payload: Record<string, unknown> | undefined
+    const api = stubApi({
+      state: async () => ({ ...emptySnapshot, repos: [promptRepo] }),
+      updateRepo: async (_repoId, patch) => { payload = { ...patch }; return { ...emptySnapshot, repos: [promptRepo] } },
+    })
+    const container = await renderSettings(api)
+    await click(buttonsNamed(container, zh.editRepo)[0]!)
+    expect(dialogHeading(container)).toBe(zh.editRepoTitle)
+    expect(dialogOf(container)?.querySelector('textarea')).toBeNull()
+    await typeInto(fieldInput(container, zh.name), 'Renamed without prompt reset')
+    await click(buttonsNamed(dialogOf(container)!, zh.save)[0]!)
+    await waitFor(() => payload !== undefined)
+    expect(payload?.['name']).toBe('Renamed without prompt reset')
+    expect(payload !== undefined && 'prompt' in payload).toBe(false)
+    await waitFor(() => dialogOf(container) === null)
+  })
+})
 const secondRepo: RepoView = {
   ...existingRepo, repoId: 'repo_2', name: 'Second Wiki', location: '/wiki2', localPath: '/wiki2', locationDisplay: '/wiki2',
 }

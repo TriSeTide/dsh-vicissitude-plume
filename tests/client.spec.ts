@@ -6,6 +6,7 @@ import {
   createVicissitudePlumeApi, normalizePicker, normalizeSnapshot, VicissitudePlumeRemoteError, ENDPOINTS,
 } from '../src/client/api.ts'
 import { en, zh } from '../src/client/locales.ts'
+import { DEFAULT_WIKI_MEMORY_PROMPT } from '../src/prompt.ts'
 import { RepoPicker } from '../src/client/RepoPicker.tsx'
 import { SettingsPage } from '../src/client/SettingsPage.tsx'
 import { WikiBrowserPage } from '../src/client/WikiBrowserPage.tsx'
@@ -130,14 +131,36 @@ describe('vicissitudePlume client RPC adapter', () => {
   })
 
   it('normalizes malformed snapshots safely', () => {
-    const snapshot = normalizeSnapshot({ repos: [{ repoId: 'r' }], extra: true })
-    expect(snapshot.repos).toHaveLength(1)
+    const snapshot = normalizeSnapshot({
+      repos: [
+        { repoId: 'r' },
+        { repoId: 'custom', prompt: { enabled: false, text: 'Stored prompt' } },
+        { repoId: 'broken', prompt: { enabled: true, text: '   ' } },
+      ],
+      extra: true,
+    })
+    expect(snapshot.repos).toHaveLength(3)
     expect(snapshot.repos[0]?.availableBranches).toEqual([])
     expect(snapshot.repos[0]?.branchSync).toEqual({})
+    expect(snapshot.repos[0]?.prompt).toEqual({ enabled: true, text: DEFAULT_WIKI_MEMORY_PROMPT })
+    expect(snapshot.repos[1]?.prompt).toEqual({ enabled: false, text: 'Stored prompt' })
+    expect(snapshot.repos[2]?.prompt).toEqual({ enabled: true, text: DEFAULT_WIKI_MEMORY_PROMPT })
     expect(snapshot.credentials).toEqual([])
-    const picker = normalizePicker({ sessionId: 's', repoId: null, repos: [] })
+    const picker = normalizePicker({ sessionId: 's', repoId: null, repos: [{ repoId: 'p' }] })
     expect(picker.repoId).toBeNull()
     expect(picker.workspaceKey).toBe('')
+    expect(picker.repos[0]?.prompt).toEqual({ enabled: true, text: DEFAULT_WIKI_MEMORY_PROMPT })
+  })
+
+  it('maps setRepoPrompt to its RPC endpoint and argument envelope', async () => {
+    const { rpc, calls } = fakeRpc()
+    const api = createVicissitudePlumeApi(rpc)
+    const signal = new AbortController().signal
+    await api.setRepoPrompt('repo_1', { enabled: false, text: 'Disabled prompt' }, signal)
+    expect(calls).toEqual([
+      { endpoint: ENDPOINTS.setRepoPrompt, payload: { args: { input: { repoId: 'repo_1', prompt: { enabled: false, text: 'Disabled prompt' } } } } },
+    ])
+    await expect(api.setRepoPrompt('repo_1', { enabled: true, text: 'x' }, signal)).resolves.toMatchObject({ repos: [] })
   })
 })
 
@@ -166,6 +189,14 @@ describe('client locale completeness and component smoke rendering', () => {
     expect(en.branchSyncTitle).toBe('Branch sync')
     expect(zh.statusSynced).toBe('已同步')
     expect(en.statusSynced).toBe('Synced')
+    expect(zh.memoryPrompt).toBe('记忆提示词')
+    expect(en.memoryPrompt).toBe('Memory prompt')
+    expect(zh.memoryPromptRestoreDefault).toBe('恢复默认')
+    expect(en.memoryPromptRestoreDefault).toBe('Restore default')
+    expect(zh.memoryPromptText).toBe('提示词内容')
+    expect(en.memoryPromptText).toBe('Prompt text')
+    expect(zh.memoryPromptSaved).toContain('已保存')
+    expect(en.memoryPromptSaved).toBe('Memory prompt saved')
   })
 
   it('renders the picker, settings page and browser page without throwing on server render', () => {

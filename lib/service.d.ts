@@ -8,7 +8,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import { StateStore } from './state.ts';
-import type { CredentialView, RepositoryInput, RepositoryPatch, RepoView } from './types.ts';
+import type { CredentialView, RepositoryInput, RepositoryPatch, RepositoryPrompt, RepoView } from './types.ts';
 import { WIKI_TOOL_NAMES } from './types.ts';
 import { CredentialService, type CredentialInput } from './repo/credentials.ts';
 import { GitAskpass } from './repo/git.ts';
@@ -16,6 +16,7 @@ import { RepoManager, type ConnectionTestResult } from './repo/manager.ts';
 import { SessionLocator } from './session/locator.ts';
 import { SessionBindings } from './session/bindings.ts';
 import { ToolGate } from './session/tool-gate.ts';
+import { WikiPromptInjector } from './session/prompt-injection.ts';
 import { SearchService, type SearchInput, type SearchResponse } from './wiki/search.ts';
 import { WikiService, type HistoryInput, type ReadInput } from './wiki/service.ts';
 import { type WikiCommitInput, type WikiCommitResult } from './wiki/commit.ts';
@@ -49,6 +50,7 @@ export declare class VicissitudePlumeService extends TypertRemoteService {
     readonly locator: SessionLocator;
     readonly bindings: SessionBindings;
     readonly gate: ToolGate;
+    readonly prompt: WikiPromptInjector;
     readonly askpass: GitAskpass;
     private readonly locks;
     private readonly lifetime;
@@ -70,6 +72,11 @@ export declare class VicissitudePlumeService extends TypertRemoteService {
     updateRepo(input: {
         repoId: string;
         patch: RepositoryPatch;
+    }): Promise<HostSnapshot>;
+    /** Save one repository's memory prompt configuration. */
+    setRepoPrompt(input: {
+        repoId: string;
+        prompt: RepositoryPrompt;
     }): Promise<HostSnapshot>;
     /** Delete repository configuration (files and bindings are kept). */
     deleteRepo(repoId: string): Promise<HostSnapshot>;

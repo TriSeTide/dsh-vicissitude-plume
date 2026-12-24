@@ -6,6 +6,7 @@
  */
 
 import type { ClientConnectionRpc } from '@deepseek-ai/dsh-client-connection/client'
+import { normalizeStoredPrompt } from '../prompt.ts'
 
 export interface SyncState {
   readonly state: 'idle' | 'pending' | 'synced' | 'failed' | 'diverged'
@@ -13,6 +14,16 @@ export interface SyncState {
   readonly lastErrorCode: string | null
   readonly lastAttemptAt: string | null
   readonly commitsAhead: number
+}
+
+export interface RepositoryPrompt {
+  readonly enabled: boolean
+  readonly text: string
+}
+
+export interface RepositoryPromptPatch {
+  readonly enabled?: boolean
+  readonly text?: string
 }
 
 export interface RepoView {
@@ -32,6 +43,8 @@ export interface RepoView {
   readonly sync: SyncState
   /** Per-branch sync state for non-default branches (default branch uses `sync`). */
   readonly branchSync: Readonly<Record<string, SyncState>>
+  /** System prompt injected only while this repository is selected. */
+  readonly prompt: RepositoryPrompt
   readonly locationDisplay: string
   readonly initialized: boolean
   readonly currentBranch: string | null
@@ -127,7 +140,7 @@ export interface RepositoryInputDraft {
   readonly credentialRef?: string | null; readonly autoPush?: boolean
 }
 export interface RepositoryPatchDraft {
-  readonly name?: string; readonly branch?: string; readonly credentialRef?: string | null; readonly autoPush?: boolean
+  readonly name?: string; readonly branch?: string; readonly credentialRef?: string | null; readonly autoPush?: boolean; readonly prompt?: RepositoryPromptPatch
 }
 export interface CredentialDraft { readonly name: string; readonly type: 'https' | 'ssh'; readonly username?: string | null; readonly host?: string | null }
 
@@ -140,7 +153,7 @@ export class VicissitudePlumeRemoteError extends Error {
 
 export const ENDPOINTS = {
   state: 'vicissitudePlume/state', addRepo: 'vicissitudePlume/addRepo', updateRepo: 'vicissitudePlume/updateRepo',
-  deleteRepo: 'vicissitudePlume/deleteRepo', retrySync: 'vicissitudePlume/retrySync', repairRepo: 'vicissitudePlume/repairRepo',
+  setRepoPrompt: 'vicissitudePlume/setRepoPrompt', deleteRepo: 'vicissitudePlume/deleteRepo', retrySync: 'vicissitudePlume/retrySync', repairRepo: 'vicissitudePlume/repairRepo',
   testConnection: 'vicissitudePlume/testConnection', testRepo: 'vicissitudePlume/testRepo',
   addCredential: 'vicissitudePlume/addCredential', updateCredential: 'vicissitudePlume/updateCredential',
   setCredentialSecret: 'vicissitudePlume/setCredentialSecret', clearCredentialSecret: 'vicissitudePlume/clearCredentialSecret',
@@ -155,21 +168,27 @@ function recordOf(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? value as Record<string, unknown> : {}
 }
 
+function normalizeRepoViews(value: unknown): RepoView[] {
+  if (!Array.isArray(value)) return []
+  return value.map((entry): RepoView => {
+    const repo = recordOf(entry)
+    return {
+      ...(entry as RepoView),
+      prompt: normalizeStoredPrompt(repo['prompt']),
+      availableBranches: Array.isArray(repo['availableBranches'])
+        ? repo['availableBranches'].filter((item): item is string => typeof item === 'string')
+        : [],
+      branchSync: typeof repo['branchSync'] === 'object' && repo['branchSync'] !== null && !Array.isArray(repo['branchSync'])
+        ? repo['branchSync'] as Record<string, SyncState>
+        : {},
+    }
+  })
+}
+
 export function normalizeSnapshot(value: unknown): HostSnapshot {
   const raw = recordOf(value)
   return {
-    repos: Array.isArray(raw['repos']) ? raw['repos'].map((entry): RepoView => {
-      const repo = recordOf(entry)
-      return {
-        ...(entry as RepoView),
-        availableBranches: Array.isArray(repo['availableBranches'])
-          ? (repo['availableBranches'] as unknown[]).filter((item): item is string => typeof item === 'string')
-          : [],
-        branchSync: typeof repo['branchSync'] === 'object' && repo['branchSync'] !== null && !Array.isArray(repo['branchSync'])
-          ? repo['branchSync'] as Record<string, SyncState>
-          : {},
-      }
-    }) : [],
+    repos: normalizeRepoViews(raw['repos']),
     credentials: Array.isArray(raw['credentials'])
       ? (raw['credentials'] as CredentialView[]).map(entry => ({
           ...entry,
@@ -186,7 +205,7 @@ export function normalizePicker(value: unknown): PickerSnapshot {
     sessionId: typeof raw['sessionId'] === 'string' ? raw['sessionId'] : '',
     repoId: typeof raw['repoId'] === 'string' ? raw['repoId'] : null,
     workspaceKey: typeof raw['workspaceKey'] === 'string' ? raw['workspaceKey'] : '',
-    repos: Array.isArray(raw['repos']) ? raw['repos'] as RepoView[] : [],
+    repos: normalizeRepoViews(raw['repos']),
   }
 }
 
@@ -194,6 +213,7 @@ export interface VicissitudePlumeApi {
   state(signal: AbortSignal): Promise<HostSnapshot>
   addRepo(input: RepositoryInputDraft, signal: AbortSignal): Promise<HostSnapshot>
   updateRepo(repoId: string, patch: RepositoryPatchDraft, signal: AbortSignal): Promise<HostSnapshot>
+  setRepoPrompt(repoId: string, prompt: RepositoryPrompt, signal: AbortSignal): Promise<HostSnapshot>
   deleteRepo(repoId: string, signal: AbortSignal): Promise<HostSnapshot>
   retrySync(repoId: string, signal: AbortSignal, branch?: string): Promise<HostSnapshot>
   repairRepo(repoId: string, signal: AbortSignal): Promise<HostSnapshot>
@@ -232,6 +252,7 @@ export function createVicissitudePlumeApi(rpc: Pick<ClientConnectionRpc, 'call'>
     state: async signal => snapshot(ENDPOINTS.state, {}, signal),
     addRepo: async (input, signal) => snapshot(ENDPOINTS.addRepo, { input }, signal),
     updateRepo: async (repoId, patch, signal) => snapshot(ENDPOINTS.updateRepo, { input: { repoId, patch } }, signal),
+    setRepoPrompt: async (repoId, prompt, signal) => snapshot(ENDPOINTS.setRepoPrompt, { input: { repoId, prompt } }, signal),
     deleteRepo: async (repoId, signal) => snapshot(ENDPOINTS.deleteRepo, { repoId }, signal),
     retrySync: async (repoId, signal, branch) => snapshot(ENDPOINTS.retrySync, branch === undefined ? { repoId } : { repoId, branch }, signal),
     repairRepo: async (repoId, signal) => snapshot(ENDPOINTS.repairRepo, { repoId }, signal),

@@ -10,7 +10,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { WikiError, errorCode, errorMessage, type WikiErrorCode } from './errors.ts'
 import { StateStore, nowIso } from './state.ts'
-import type { CredentialView, RepositoryInput, RepositoryPatch, RepoView } from './types.ts'
+import type { CredentialView, RepositoryInput, RepositoryPatch, RepositoryPrompt, RepoView } from './types.ts'
 import { WIKI_TOOL_NAMES, WIKI_TOOL_NAME_ZH } from './types.ts'
 import { CredentialService, type CredentialInput } from './repo/credentials.ts'
 import { GitAskpass } from './repo/git.ts'
@@ -18,6 +18,8 @@ import { RepoManager, type ConnectionTestResult } from './repo/manager.ts'
 import { SessionLocator } from './session/locator.ts'
 import { SessionBindings } from './session/bindings.ts'
 import { ToolGate } from './session/tool-gate.ts'
+import { WikiPromptInjector } from './session/prompt-injection.ts'
+import { validateRepositoryPrompt } from './prompt.ts'
 import { SearchService, type SearchInput, type SearchResponse } from './wiki/search.ts'
 import { WikiService, type HistoryInput, type ReadInput } from './wiki/service.ts'
 import { executeWikiCommit, type WikiCommitInput, type WikiCommitResult } from './wiki/commit.ts'
@@ -68,6 +70,7 @@ export class VicissitudePlumeService extends TypertRemoteService {
   readonly locator: SessionLocator
   readonly bindings: SessionBindings
   readonly gate: ToolGate
+  readonly prompt: WikiPromptInjector
   readonly askpass: GitAskpass
   private readonly locks = new Map<string, Promise<void>>()
   private readonly lifetime = new AbortController()
@@ -86,6 +89,7 @@ export class VicissitudePlumeService extends TypertRemoteService {
     this.locator = new SessionLocator(ctx)
     this.bindings = new SessionBindings(this.store, this.locator)
     this.gate = new ToolGate(ctx, this.bindings)
+    this.prompt = new WikiPromptInjector(ctx, this.bindings, this.manager)
   }
 
   /** Wait for state and register tools/listeners; called once from apply(). */
@@ -98,6 +102,7 @@ export class VicissitudePlumeService extends TypertRemoteService {
     }
     this.ctx.effect(() => () => {
       this.lifetime.abort()
+      this.prompt.dispose()
       this.gate.dispose()
     }, 'vicissitude-plume.lifetime')
     this.ctx.on('session/created', (session) => {
@@ -118,6 +123,7 @@ export class VicissitudePlumeService extends TypertRemoteService {
       }
     })
     await this.gate.start()
+    await this.prompt.start()
   }
 
   private emitChange(action: string, extra: Record<string, unknown> = {}): void {
@@ -161,6 +167,7 @@ export class VicissitudePlumeService extends TypertRemoteService {
   async addRepo(input: RepositoryInput): Promise<HostSnapshot> {
     try {
       await this.manager.addRepository(input)
+      await this.prompt.refreshAll()
       this.emitChange('repo-added')
       return await this.snapshot()
     } catch (error: unknown) { fail(error) }
@@ -173,7 +180,22 @@ export class VicissitudePlumeService extends TypertRemoteService {
       const repoId = nonEmptyString(input.repoId, 'repoId')
       const patch = input.patch ?? {}
       await this.manager.updateRepository(repoId, patch)
+      await this.prompt.refreshAll()
       this.emitChange('repo-updated', { repoId })
+      return await this.snapshot()
+    } catch (error: unknown) { fail(error) }
+  }
+
+  /** Save one repository's memory prompt configuration. */
+  @Remote('setRepoPrompt')
+  async setRepoPrompt(input: { repoId: string; prompt: RepositoryPrompt }): Promise<HostSnapshot> {
+    try {
+      const repoId = nonEmptyString(input.repoId, 'repoId')
+      const validated = validateRepositoryPrompt(input.prompt)
+      if (!validated.ok) throw new WikiError('WIKI_INVALID_INPUT', validated.message)
+      await this.manager.updateRepository(repoId, { prompt: validated.prompt })
+      await this.prompt.refreshAll()
+      this.emitChange('repo-prompt-updated', { repoId })
       return await this.snapshot()
     } catch (error: unknown) { fail(error) }
   }
@@ -183,6 +205,7 @@ export class VicissitudePlumeService extends TypertRemoteService {
   async deleteRepo(repoId: string): Promise<HostSnapshot> {
     try {
       await this.manager.removeRepository(nonEmptyString(repoId, 'repoId'))
+      await this.prompt.refreshAll()
       this.emitChange('repo-deleted', { repoId })
       return await this.snapshot()
     } catch (error: unknown) { fail(error) }
@@ -318,6 +341,7 @@ export class VicissitudePlumeService extends TypertRemoteService {
       const repoId = input.repoId === null ? null : nonEmptyString(input.repoId, 'repoId')
       if (repoId !== null) await this.manager.requireRecord(repoId)
       await this.bindings.setSessionRepo(sessionId, repoId)
+      await this.prompt.refreshSession(sessionId)
       await this.gate.reconcileSession(sessionId)
       this.emitChange('session-repo-changed', { sessionId, repoId })
       return await this.getSessionRepo(sessionId)
