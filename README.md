@@ -40,7 +40,7 @@
 - 设置页每个仓库卡片的「删除」右侧有「记忆提示词」按钮，打开弹窗即可多行编辑文本、恢复默认、保存或取消；该弹窗不再有启用/关闭开关。
 - 注入由**会话级**两个独立开关控制，位于顶部 Wiki 下拉菜单最底部，仅在已选具体仓库时显示：中文为「自动注入记忆提示词」「自动注入短索引总览」，英文为 `Auto-inject memory prompt`、`Auto-inject short index overview`。两个开关默认均为 `true`，保存在该会话的绑定（`session-bindings.json`）中；新会话只继承工作区的仓库选择，不继承非默认开关。选择「不使用 Wiki」时两个开关隐藏，且无论此前取值如何都不注入提示词或总览、五个工具保持隐藏；切换到另一仓库时开关按该会话保存的值继续生效。
 - 仅当会话选中了仓库且对应开关开启时，才通过 DSH 官方 `systemPrompt` 的 Agent 作用域 section 注入系统提示词：记忆提示词来自仓库设置文本（section `vicissitude-plume:wiki-memory`，order 400）；短索引总览来自所选仓库**默认分支 HEAD** 的 active Markdown 页面 `wiki/overview.md` 正文（section `vicissitude-plume:wiki-overview`，order 410，排在记忆提示词之后）。两者均 `interpolate:false`，不写入仓库、不作为用户消息发送，也不走 `agent.inject`。
-- 总览直接读取 Git 中该提交的 blob（不是 SQLite，也不在插件 state 另存内容），不会自动创建、不会截断、没有字符数限制；页面缺失、正文为空/纯空白或已归档时该 section 为空。`wiki_commit` 成功修改总览、选库、切换开关、仓库默认分支/配置变更、卸载、以及自动同步 fast-forward 改变默认分支 HEAD 后，都会刷新或移除对应 section；没有轮询。
+- 总览直接读取 Git 中该提交的 blob（不是 SQLite，也不在插件 state 另存内容），不会自动创建、不会截断、没有字符数限制；页面缺失、正文为空/纯空白或已归档时该 section 为空。`wiki_commit` 成功修改总览、选库、切换开关、仓库默认分支/配置变更、卸载，以及 DSH 启动、每回合首步或手动「拉代码并重建索引」触发 fast-forward 改变默认分支 HEAD 后，都会刷新或移除对应 section；没有轮询。
 - 会话开始时（含继承工作区选库的新会话）两个 section 即按当前开关生效；上下文压缩后的下一次模型尝试由 DSH 按当前活跃 section 重建系统头，两个 section 都会保留。修改文本/开关或切换选库后，下一个模型步骤的提示词组装、工具门控与步骤 pin 使用同一新选择。
 
 ### 五个模型工具
@@ -63,13 +63,15 @@
 
 - 左侧栏的「Wiki 浏览」是全宽主页面：桌面为页面/搜索结果列表 + Markdown 阅读区，窄屏自动单列。
 - 顶部「查看分支」下拉可选择任意可用本地分支；浏览、搜索、读取、历史和 lint 都按所选分支进行。
+- 顶部有「拉代码并重建索引」按钮：对当前选中的仓库和当前「查看分支」执行通用 `git fetch --no-tags origin`，仅在本地 HEAD 是远端 HEAD 祖先时安全 fast-forward；分叉、fetch 失败或 dirty/untracked 等按错误安全拒绝。等待期间按钮 disabled/busy（防止重复点击），成功后重新加载列表、当前页和已加载的 lint，并强制 `SearchService.ensureFresh` 重建当前分支 SQLite 搜索索引（即使 up-to-date / 本地领先 / 无 origin 也检查）；失败显示真实脱敏错误。该按钮不 push、不 merge、不 rebase、不 force。
 - 支持全文搜索、包含归档页、查看链接与反链、来源原文、旧版本、续读、历史分页和 lint 结果。
-- 浏览页只读；写入只通过模型调用 `wiki_commit` 或直接修改 Git 仓库。
+- 浏览页不直接编辑页面内容；除了只做 fetch + 安全 fast-forward 的「拉代码并重建索引」按钮外只读，写入只通过模型调用 `wiki_commit` 或直接修改 Git 仓库。
 
 ### 设置、凭据与同步
 
 - 仓库卡片显示默认分支、当前检出分支、可用分支、工作区状态、待推送提交以及每个分支的同步状态和最近错误。
-- 可配置是否在提交后自动 push；push 始终使用该仓库选择的 Git 凭据且不强制推送。已选仓库的会话在每个新回合的第一个 `agent/pre-step` 事件自动执行通用 Git 命令 `git fetch --no-tags origin`：本地 HEAD 是远端对应 tracking ref 的祖先时自动 fast-forward——checked-out 分支复用 `pendingReconcile` + `git read-tree` 安全更新工作区并重建该分支 SQLite 搜索索引，非 checked-out 分支只做本地 ref CAS 更新并重建该分支缓存；同时刷新提示词/总览缓存。本地已领先则保持原样，dirty/untracked 工作区不会被覆盖。远端历史与本地分叉时只把该分支标记为 diverged 并停下，不会自动 merge、rebase 或 force push。所有远端/托管平台走同一条通用 Git CLI，不使用任何供应商专用 API，也不使用定时器轮询。
+- 可配置是否在提交后自动 push；push 始终使用该仓库选择的 Git 凭据且不强制推送。通用远端同步共有四个自动/手动触发点：**DSH 启动（加载插件）**时在 `init()` 中异步、不阻塞启动地按顺序拉取所有已配置仓库的默认分支一次（`service.startupSync` 可等待该轮完成；无 origin 跳过，失败记录 sync 状态并继续其它仓库）；已选仓库的会话每个新回合第一个 `agent/pre-step` 自动拉取一次；每次 `wiki_commit` 写前预检；设置页仓库卡片（默认分支）与 Wiki 浏览页（当前分支）的「拉代码并重建索引」手动按钮。另有 `retrySync` 先安全拉取再推送。它们都执行同一通用 Git 命令 `git fetch --no-tags origin` 并比较本地分支与对应 remote tracking ref：本地 HEAD 是远端 HEAD 祖先时自动 fast-forward——checked-out 分支复用 `pendingReconcile` + `git read-tree` 安全更新工作区并重建该分支 SQLite 搜索索引，非 checked-out 分支只做本地 ref CAS 更新并重建该分支缓存；同时刷新提示词/总览缓存。本地已领先则保持原样，dirty/untracked 工作区不会被覆盖。远端历史与本地分叉时只把该分支标记为 diverged 并停下，不会自动 merge、rebase 或 force push。所有远端/托管平台走同一条通用 Git CLI，不使用任何供应商专用 API，也不使用定时器轮询。
+- 设置页每个仓库卡片有与浏览页同名的「拉代码并重建索引」按钮：对默认分支调用 `pullRepo(repoId)`（浏览页带当前 branch），等待时禁用并 `aria-busy`，成功刷新 HostSnapshot 并显示完成提示，失败显示真实错误。该手动 RPC 绝不 push。
 - HTTPS 凭据可填写用户名和可选的 Git 服务器地址：保存后会尝试通过系统 Git 凭据助手弹出登录；若没有弹窗或失败，可按界面中的通用 Token 教程设置访问令牌。
 - 弹窗表单提供保存中/初始化中反馈、错误保留输入、测试连接和关闭后的焦点还原。
 - 不保存固定的 Git 提交身份；提交作者和提交者使用该仓库自身的 Git 配置（`user.name` / `user.email`）。
@@ -138,7 +140,7 @@ dsh plugin --profile <profile> add link:/absolute/path/to/vicissitude-plume
 4. 在设置页该仓库卡片点击「记忆提示词」可修改文本；恢复默认会恢复默认文本。保存后已选该库的会话在后续步骤看到新内容。要让总览生效，在仓库默认分支上用 `wiki_commit` 创建/修订 active 的 `wiki/overview.md`（或直接经 Git 提交）。
 5. 要让模型创建新分支，需在 `wiki_commit` 中同时传 `branch` 和 `createBranch: true`。
 6. 打开左侧栏「Wiki 浏览」可按分支只读查看页面、搜索结果、来源、历史与 lint；如需改写，直接编辑仓库文件或用 `wiki_commit`。
-7. 另一个克隆/实例 push 后，本机已选该仓库的会话在下一回合第一个步骤自动 fast-forward 并重建搜索索引与提示词/总览缓存；直接调用 `wiki_commit` 也会先执行同样的远端检查再提交。
+7. 另一个克隆/实例 push 后，本机会在 DSH 启动时自动拉取所有已配置仓库的默认分支；已选仓库的会话在下一回合第一个步骤自动 fast-forward；也可以随时点击 Wiki 浏览页（当前分支）或设置页仓库卡片（默认分支）的「拉代码并重建索引」。直接调用 `wiki_commit` 也会先执行同样的远端检查再提交。成功拉取后搜索索引与提示词/总览缓存都会刷新。
 
 ## 数据与权限
 
@@ -148,7 +150,7 @@ dsh plugin --profile <profile> add link:/absolute/path/to/vicissitude-plume
 - **凭据**：HTTPS 的 Token/密码只存在 DSH credentials 服务中；SSH 不保存密码，使用 ssh-agent。URL 中的账号信息会在显示和错误信息中脱敏。
 - **写入边界**：只有 `wiki_commit` 会写仓库；一个提交原子更新目标分支，非当前检出分支不触碰工作区。`wiki_lint` 和其他读取工具不修改页面。
 - **权限**：沿用 DSH 与本机文件系统权限，不建立额外角色系统。未选库的会话经会话级工具过滤隐藏并拒绝五个工具，但不改变其它插件的逐项开关。
-- **范围**：不做跨仓库搜索/链接、自动 merge/rebase、force push 或自动身份配置；自动 fetch 与安全 fast-forward 只在上述事件触发和 `wiki_commit` 预检时发生，且仅限本地 HEAD 是远端 HEAD 祖先的快进。远端分叉、fetch 认证/网络失败、dirty/untracked 工作区、校验失败和冲突都会停下并报告。除这些 Git 操作外，插件不接入额外网络服务、供应商 API 或轮询。
+- **范围**：不做跨仓库搜索/链接、自动 merge/rebase、force push 或自动身份配置；自动 fetch 与安全 fast-forward 只在上述四个触发点（启动自动拉、每回合首步 `agent/pre-step`、两个手动按钮）、`wiki_commit` 预检与 `retrySync` 时发生，且仅限本地 HEAD 是远端 HEAD 祖先的快进。远端分叉、fetch 认证/网络失败、dirty/untracked 工作区、校验失败和冲突都会停下并报告。除这些 Git 操作外，插件不接入额外网络服务、供应商 API 或轮询。
 - **停用与卸载**：注销五个全局工具、会话过滤、每个 live Agent 作用域的记忆提示词与短索引总览两个 section、事件/RPC 与界面入口；仓库文件、插件状态（含提示词配置与会话开关）与会话绑定保留，重新挂载后可继续使用。
 
 ## 开发
@@ -163,7 +165,7 @@ pnpm run bundle
 
 - Host 入口为 `src/index.ts`；Host 代码位于 `src/repo/`、`src/session/`（含 `prompt-injection.ts`）、`src/wiki/`（含 `overview.ts`）、`src/service.ts`、`src/tools.ts`、`src/prompt.ts`。
 - Web Client 位于 `src/client/`；`pnpm run build` 编译 Host 到 `lib/`，`pnpm run bundle` 使用捆绑的 DSH Client 构建预设生成 `lib/client.js`。
-- 测试使用真实 Git 仓库、裸远程仓库、Cordis 上下文、真实 DSH ToolsService/AgentLoop 以及 jsdom 客户端交互；重点覆盖多仓库初始化、凭据、会话绑定与工具可见性、会话级双开关、真实 DSH `systemPrompt` 按 Agent 作用域注入记忆提示词与 Git 短索引总览（含缺失/空/归档、`wiki_commit` 刷新、默认分支切换、压缩后重建）与卸载清理、默认提示词迁移与校验、原子提交/恢复、多分支缓存与同步、双 clone 共用一个裸远程时的事件自动 fast-forward、提交前远端预检、分叉拒绝、本地领先保留、脏/untracked 工作区保护与搜索/总览缓存重建、浏览页和设置弹窗。
+- 测试使用真实 Git 仓库、裸远程仓库、Cordis 上下文、真实 DSH ToolsService/AgentLoop 以及 jsdom 客户端交互；重点覆盖多仓库初始化、凭据、会话绑定与工具可见性、会话级双开关、真实 DSH `systemPrompt` 按 Agent 作用域注入记忆提示词与 Git 短索引总览（含缺失/空/归档、`wiki_commit` 刷新、默认分支切换、压缩后重建）与卸载清理、默认提示词迁移与校验、原子提交/恢复、多分支缓存与同步、双 clone 共用一个裸远程时的事件自动 fast-forward、DSH 启动自动拉取（含失败仓库隔离）、`pullRepo` 手动拉取（含 up-to-date 重建缓存、本地领先不 push、分叉/认证失败拒绝且仍确保缓存）、提交前远端预检、脏/untracked 工作区保护、浏览页/设置卡片“拉代码并重建索引”按钮的 busy/刷新/错误反馈、浏览页和设置弹窗。
 
 ## English
 

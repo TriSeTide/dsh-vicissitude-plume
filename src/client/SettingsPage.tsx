@@ -183,9 +183,10 @@ function CredentialGuideDialog(props: { readonly t: SettingsPageProps['t']; read
 function RepoRow(props: {
   repo: RepoView; t: SettingsPageProps['t']; busy: string | undefined;
   credentialName: (id: string | null) => string;
-  onEdit: () => void; onPrompt: () => void; onDelete: () => void; onRetry: () => void; onRetryBranch: (branch: string) => void; onRepair: () => void; onTest: () => void; testResult?: { ok: boolean; message: string } | undefined;
+  onEdit: () => void; onPrompt: () => void; onDelete: () => void; onRetry: () => void; onRetryBranch: (branch: string) => void; onPull: () => void; onRepair: () => void; onTest: () => void; testResult?: { ok: boolean; message: string } | undefined;
 }): ReactNode {
   const { repo, t, busy } = props
+  const pulling = busy === 'pull:' + repo.repoId
   const availableBranches = repo.availableBranches ?? []
   const branchSyncEntries = Object.entries(repo.branchSync ?? {})
     .filter(([branch]) => branch !== repo.branch)
@@ -237,6 +238,9 @@ function RepoRow(props: {
         </div>
       )}
       <div style={styles.row}>
+        <button type="button" style={buttonStyle()} disabled={busy !== undefined} aria-busy={pulling ? true : undefined} onClick={props.onPull}>
+          {pulling ? <span style={styles.buttonBusy}><Spinner />{t('pullingRepo')}</span> : t('pullRepo')}
+        </button>
         <button type="button" style={buttonStyle()} disabled={busy !== undefined} onClick={props.onEdit}>{t('editRepo')}</button>
         <button type="button" style={buttonStyle()} disabled={busy !== undefined} aria-busy={busy === 'test-repo' ? true : undefined} onClick={props.onTest}>
           {busy === 'test-repo' ? <span style={styles.buttonBusy}><Spinner />{t('testing')}</span> : t('testConnection')}
@@ -502,6 +506,7 @@ export function SettingsPage({ api, t }: SettingsPageProps): ReactNode {
             onDelete={() => { if (window.confirm(t('deleteRepoConfirm'))) void run('delete', () => api.deleteRepo(repo.repoId, new AbortController().signal), 'repoDeleted') }}
             onRetry={() => { void run('retry', () => api.retrySync(repo.repoId, new AbortController().signal), 'actionDone') }}
             onRetryBranch={(branch) => { void run('retry:' + branch, () => api.retrySync(repo.repoId, new AbortController().signal, branch), 'actionDone') }}
+            onPull={() => { void run('pull:' + repo.repoId, () => api.pullRepo(repo.repoId, new AbortController().signal), 'pullDone') }}
             onRepair={() => { void run('repair', () => api.repairRepo(repo.repoId, new AbortController().signal), 'actionDone') }}
             onTest={async () => {
               setBusy('test-repo')

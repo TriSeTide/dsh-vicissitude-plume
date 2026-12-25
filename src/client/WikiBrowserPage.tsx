@@ -12,12 +12,12 @@ import type {
   SourceRead, VicissitudePlumeApi,
 } from './api.ts'
 import { messageOf, REPO_STATUS_KEYS } from './api.ts'
-import { subscribeChanged } from './events.ts'
+import { notifyChanged, subscribeChanged } from './events.ts'
 
 export interface WikiBrowserInjected { readonly api: VicissitudePlumeApi }
 export type WikiBrowserProps = PropsRuntime<'main'> & PropsLocale<'vicissitudePlume'> & InjectFace<WikiBrowserInjected>
 
-type FailureKind = 'repos' | 'list' | 'page' | 'source' | 'history' | 'lint'
+type FailureKind = 'repos' | 'list' | 'page' | 'source' | 'history' | 'lint' | 'pull'
 interface UiFailure { readonly kind: FailureKind; readonly message: string }
 
 const BROWSER_CSS = [
@@ -149,6 +149,8 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
   const [pageBusy, setPageBusy] = useState<'page' | 'more' | 'source' | undefined>()
   const [historyBusy, setHistoryBusy] = useState(false)
   const [lintBusy, setLintBusy] = useState(false)
+  const [pullBusy, setPullBusy] = useState(false)
+  const [pullNotice, setPullNotice] = useState<string>()
   const [failure, setFailure] = useState<UiFailure>()
   const mounted = useRef(true)
   const listAbort = useRef<AbortController | null>(null)
@@ -160,6 +162,8 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
   const lintAbort = useRef<AbortController | null>(null)
   const lintSeq = useRef(0)
   const lastSourceId = useRef<string | undefined>(undefined)
+  const pullAbort = useRef<AbortController | null>(null)
+  const pullBusyRef = useRef(false)
 
   const loadRepos = useCallback(async (signal?: AbortSignal): Promise<void> => {
     try {
@@ -209,6 +213,7 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
       readAbort.current?.abort()
       historyAbort.current?.abort()
       lintAbort.current?.abort()
+      pullAbort.current?.abort()
     }
   }, [loadRepos])
 
@@ -268,6 +273,7 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
     setPageBusy(undefined)
     setHistoryBusy(false)
     setLintBusy(false)
+    setPullNotice(undefined)
     setFailure(undefined)
     lastSourceId.current = undefined
     if (repoId !== '' && activeBranch !== '') void runList('browse', repoId, activeBranch, includeArchivedRef.current, '')
@@ -454,6 +460,46 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
     }
   }
 
+  /** Fetch origin via pullRepo and reload every view that can show the old HEAD. */
+  const pullCurrent = async (): Promise<void> => {
+    if (pullBusyRef.current || repoId === '' || activeBranch === '') return
+    const targetRepo = repoId
+    const targetBranch = activeBranch
+    const wasSearch = results !== undefined && query.trim() !== ''
+    const searchText = query.trim()
+    const archived = includeArchived
+    const hadPage = pageRead !== undefined && selectedPageId !== undefined
+    const selectedId = selectedPageId
+    const hadLint = lint !== undefined
+    pullAbort.current?.abort()
+    const controller = new AbortController()
+    pullAbort.current = controller
+    pullBusyRef.current = true
+    setPullBusy(true)
+    setPullNotice(undefined)
+    setFailure(current => current?.kind === 'pull' ? undefined : current)
+    try {
+      const next = await api.pullRepo(targetRepo, controller.signal, targetBranch)
+      if (!mounted.current || controller.signal.aborted) return
+      setSnapshot(next)
+      setPullNotice(t('pullDone'))
+      notifyChanged()
+      await loadRepos()
+      if (!mounted.current || controller.signal.aborted) return
+      await runList(wasSearch ? 'search' : 'browse', targetRepo, targetBranch, archived, wasSearch ? searchText : '')
+      if (!mounted.current || controller.signal.aborted) return
+      if (hadPage && selectedId !== undefined) await openPage(selectedId)
+      if (!mounted.current || controller.signal.aborted) return
+      if (hadLint) await runLint()
+    } catch (cause: unknown) {
+      if (!mounted.current || controller.signal.aborted) return
+      setFailure({ kind: 'pull', message: messageOf(cause) })
+    } finally {
+      pullBusyRef.current = false
+      if (mounted.current) setPullBusy(false)
+    }
+  }
+
   const retryFailure = (): void => {
     if (failure === undefined) return
     switch (failure.kind) {
@@ -470,6 +516,7 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
         break
       case 'history': void loadHistory(false); break
       case 'lint': void runLint(); break
+      case 'pull': void pullCurrent(); break
     }
   }
 
@@ -510,6 +557,7 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
                     aria-label={t('browserRepo')}
                     style={styles.select}
                     value={repoId}
+                    disabled={pullBusy}
                     onChange={event => { changeRepo(event.target.value) }}
                   >
                     <option value="">{t('noRepo')}</option>
@@ -525,6 +573,7 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
                       aria-label={t('browserBranch')}
                       style={styles.select}
                       value={activeBranch}
+                      disabled={pullBusy}
                       onChange={event => { changeBranch(event.target.value) }}
                     >
                       {branchOptions.map(name => (
@@ -532,6 +581,15 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
                       ))}
                     </select>
                   </label>
+                )}
+                {selectedRepo === undefined ? null : (
+                  <button
+                    type="button"
+                    style={styles.button}
+                    disabled={pullBusy || activeBranch === ''}
+                    aria-busy={pullBusy ? true : undefined}
+                    onClick={() => { void pullCurrent() }}
+                  >{pullBusy ? t('pullingRepo') : t('pullRepo')}</button>
                 )}
               </>
             ) : null}
@@ -570,6 +628,7 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
                     <span style={{ ...styles.chip, ...styles.mono }} title={targetHead}>HEAD: {targetHead.slice(0, 12)}</span>
                   )}
                   {selectedRepo.status === 'ready' ? null : <span style={styles.chip}>{t(REPO_STATUS_KEYS[selectedRepo.status])}</span>}
+                  {pullNotice === undefined ? null : <span role="status" aria-live="polite" style={styles.chip}>{pullNotice}</span>}
                   <span style={styles.chip}>{t('cacheInfo')}: {indexNote === undefined ? t('cacheUnchecked') : indexNote === 'rebuilt' ? t('cacheRebuilt') : t('cacheFresh')}</span>
                 </div>
               )}

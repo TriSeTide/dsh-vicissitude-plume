@@ -1382,3 +1382,140 @@ describe('modal repository and credential forms', () => {
     expect(fieldInput(container, zh.name).value).toBe('')
   })
 })
+
+describe('manual pull code and rebuild index controls', () => {
+  it('pulls the current browser branch with a busy button, reloads list/current page/lint, and shows failures', async () => {
+    const pullDeferred = deferred<HostSnapshot>()
+    const pullCalls: { repoId: string; branch: string | undefined }[] = []
+    let snapshot: HostSnapshot = { ...emptySnapshot, repos: [existingRepo] }
+    let pulled = false
+    let failPull = false
+    let browseCalls = 0
+    let readCalls = 0
+    let lintCalls = 0
+    const pulledHead = 'f'.repeat(40)
+    const pulledRepo: RepoView = { ...existingRepo, head: pulledHead }
+    const lintOf = (pageCount: number): LintResult => ({
+      repoId: existingRepo.repoId, branch: 'main', head: pulled ? pulledHead : existingRepo.head ?? '',
+      availableBranches: ['main'], ok: true, issues: [], advisory: [], counts: {},
+      index: { exists: true, fresh: true, pages: pageCount, builtAt: null }, pageCount, sourceCount: 0,
+    })
+    const api = stubApi({
+      state: async () => snapshot,
+      pullRepo: async (repoId, _signal, branch) => {
+        pullCalls.push({ repoId, branch })
+        if (failPull) throw new VicissitudePlumeRemoteError('vicissitudePlume/WIKI_GIT_FAILED', 'pull rejected by remote')
+        return await pullDeferred.promise
+      },
+      browse: async (input) => {
+        browseCalls += 1
+        return {
+          repoId: input.repoId, branch: input.branch ?? 'main', head: pulled ? pulledHead : existingRepo.head ?? '',
+          availableBranches: ['main'], pages: pulled ? [pageOne, pageTwo] : [pageOne],
+        }
+      },
+      read: async () => {
+        readCalls += 1
+        return pageReadOf(pageOne, pulled ? 'NEW BODY AFTER PULL' : 'OLD BODY BEFORE PULL')
+      },
+      lint: async () => {
+        lintCalls += 1
+        return lintOf(pulled ? 2 : 1)
+      },
+    })
+    const container = await mount(createElement(WikiBrowserPage, { api, t: tOf(zh) } as never))
+    await waitFor(() => container.textContent?.includes(pageOne.title) ?? false)
+    await click(Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes(pageOne.title))!)
+    await waitFor(() => container.textContent?.includes('OLD BODY BEFORE PULL') ?? false)
+    await click(buttonsNamed(container, zh.runLint)[0]!)
+    await waitFor(() => lintCalls === 1)
+    const pullButton = (): HTMLButtonElement =>
+      buttonsNamed(container, zh.pullRepo)[0] ?? buttonsNamed(container, zh.pullingRepo)[0]!
+    expect(pullButton()).toBeDefined()
+    expect(pullButton().textContent?.trim()).toBe(zh.pullRepo)
+    await click(pullButton())
+    await waitFor(() => pullCalls.length === 1)
+    expect(pullCalls[0]).toEqual({ repoId: existingRepo.repoId, branch: 'main' })
+    expect(pullButton().disabled).toBe(true)
+    expect(pullButton().getAttribute('aria-busy')).toBe('true')
+    expect(pullButton().textContent?.trim()).toBe(zh.pullingRepo)
+    await click(pullButton())
+    expect(pullCalls).toHaveLength(1)
+
+    pulled = true
+    snapshot = { ...emptySnapshot, repos: [pulledRepo] }
+    await act(async () => { pullDeferred.resolve(snapshot); await pullDeferred.promise })
+    await waitFor(() => container.textContent?.includes(pageTwo.title) ?? false)
+    await waitFor(() => container.textContent?.includes('NEW BODY AFTER PULL') ?? false)
+    await waitFor(() => lintCalls >= 2)
+    expect(container.textContent).not.toContain('OLD BODY BEFORE PULL')
+    expect(readCalls).toBeGreaterThanOrEqual(2)
+    expect(browseCalls).toBeGreaterThanOrEqual(2)
+    expect(container.textContent).toContain(zh.pullDone)
+    await waitFor(() => !pullButton().disabled)
+    expect(pullButton().getAttribute('aria-busy')).toBeNull()
+    expect(pullButton().textContent?.trim()).toBe(zh.pullRepo)
+
+    failPull = true
+    await click(pullButton())
+    await waitFor(() => container.textContent?.includes('pull rejected by remote') ?? false)
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('pull rejected by remote')
+    expect(pullButton().disabled).toBe(false)
+    expect(pullButton().textContent?.trim()).toBe(zh.pullRepo)
+  })
+
+  it('pulls a repository from its settings card with busy/aria-busy, refreshed snapshot, success notice, and visible errors', async () => {
+    const pullDeferred = deferred<HostSnapshot>()
+    let snapshot: HostSnapshot = {
+      ...emptySnapshot,
+      repos: [{
+        ...existingRepo, status: 'sync-pending', commitsAhead: 2, lastError: 'old sync error',
+        sync: { state: 'pending', lastError: 'old sync error', lastErrorCode: 'WIKI_GIT_FAILED', lastAttemptAt: '2026-01-01T00:00:00.000Z', commitsAhead: 2 },
+      }],
+    }
+    const pulledRepo: RepoView = {
+      ...existingRepo, status: 'ready', commitsAhead: 0, lastError: null,
+      sync: { state: 'synced', lastError: null, lastErrorCode: null, lastAttemptAt: '2026-01-02T00:00:00.000Z', commitsAhead: 0 },
+    }
+    let calls = 0
+    let failPull = false
+    const api = stubApi({
+      state: async () => snapshot,
+      pullRepo: async (repoId, _signal, branch) => {
+        calls += 1
+        expect(repoId).toBe(existingRepo.repoId)
+        expect(branch).toBeUndefined()
+        if (failPull) throw new VicissitudePlumeRemoteError('vicissitudePlume/WIKI_AUTH_FAILED', 'pull failed: authentication')
+        return await pullDeferred.promise
+      },
+    })
+    const container = await renderSettings(api)
+    await waitFor(() => container.textContent?.includes(zh.commitsAhead + ': 2') ?? false)
+    const pullButton = (): HTMLButtonElement =>
+      buttonsNamed(container, zh.pullRepo)[0] ?? buttonsNamed(container, zh.pullingRepo)[0]!
+    expect(pullButton()).toBeDefined()
+    await click(pullButton())
+    await waitFor(() => calls === 1)
+    expect(pullButton().disabled).toBe(true)
+    expect(pullButton().getAttribute('aria-busy')).toBe('true')
+    expect(pullButton().textContent?.trim()).toBe(zh.pullingRepo)
+    await click(pullButton())
+    expect(calls).toBe(1)
+
+    snapshot = { ...emptySnapshot, repos: [pulledRepo] }
+    await act(async () => { pullDeferred.resolve(snapshot); await pullDeferred.promise })
+    await waitFor(() => container.textContent?.includes(zh.pullDone) ?? false)
+    await waitFor(() => container.textContent?.includes(zh.commitsAhead + ': 0') ?? false)
+    expect(container.textContent).not.toContain('old sync error')
+    expect(pullButton().disabled).toBe(false)
+    expect(pullButton().getAttribute('aria-busy')).toBeNull()
+    expect(pullButton().textContent?.trim()).toBe(zh.pullRepo)
+
+    failPull = true
+    await click(pullButton())
+    await waitFor(() => container.textContent?.includes('pull failed: authentication') ?? false)
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('pull failed: authentication')
+    expect(pullButton().disabled).toBe(false)
+    expect(pullButton().textContent?.trim()).toBe(zh.pullRepo)
+  })
+})

@@ -79,6 +79,8 @@ export class VicissitudePlumeService extends TypertRemoteService {
   private readonly locks = new Map<string, Promise<void>>()
   private readonly lifetime = new AbortController()
   private started = false
+  /** Resolves after the non-blocking startup synchronization pass settled (awaitable by tests/callers). */
+  startupSync: Promise<void> = Promise.resolve()
 
   constructor(override readonly ctx: Context, readonly config: { readonly stateDir: string }) {
     super(ctx, 'vicissitudePlume', { namespace: 'vicissitudePlume' })
@@ -137,6 +139,9 @@ export class VicissitudePlumeService extends TypertRemoteService {
     })
     await this.gate.start()
     await this.prompt.start()
+    // DSH startup/plugin load: fetch and fast-forward every configured
+    // repository's default branch once, without blocking init or throwing.
+    this.startupSync = this.runStartupSync()
   }
 
   private emitChange(action: string, extra: Record<string, unknown> = {}): void {
@@ -182,6 +187,35 @@ export class VicissitudePlumeService extends TypertRemoteService {
         })
       }
     } catch { /* pre-step sync is best-effort; recorded state is the visible outcome */ }
+  }
+
+  /**
+   * Non-blocking startup pass over every configured repository, sequentially.
+   * Uses the non-strict sync (failures become branch state) and a disposed
+   * plugin stops between repositories; no repository failure escapes here.
+   */
+  private async runStartupSync(): Promise<void> {
+    try {
+      const state = await this.store.read()
+      for (const repo of state.repositories) {
+        if (this.lifetime.signal.aborted) return
+        try {
+          const result: RemoteSyncResult | undefined = await this.withRepoLock(repo.repoId, async () => {
+            if (this.lifetime.signal.aborted) return undefined
+            return await syncRemoteBranch({ manager: this.manager, search: this.search }, repo.repoId, undefined, {
+              signal: this.lifetime.signal,
+            })
+          })
+          if (result === undefined || this.lifetime.signal.aborted) continue
+          if (result.changed) await this.prompt.refreshAll()
+          if (result.changed || result.status === 'failed' || result.status === 'diverged') {
+            this.emitChange(result.changed ? 'repo-startup-synced' : 'repo-sync-failed', {
+              repoId: repo.repoId, branch: result.branch, status: result.status, startup: true,
+            })
+          }
+        } catch { /* a single repository failure must not stop the startup pass */ }
+      }
+    } catch { /* unreadable state cannot fail plugin startup */ }
   }
 
   private async snapshot(): Promise<HostSnapshot> {
@@ -265,6 +299,43 @@ export class VicissitudePlumeService extends TypertRemoteService {
       this.emitChange('repo-synced', { repoId: id, ...(branch === undefined ? {} : { branch }) })
       return await this.snapshot()
     } catch (error: unknown) { fail(error) }
+  }
+
+  /**
+   * Pull one branch (default branch when omitted): fetch origin, fast-forward
+   * only a local ancestor, rebuild that branch's search index, then refresh
+   * prompt caches. Never pushes, merges, rebases, or force-pushes. The cache
+   * is checked even when the strict sync fails so callers never keep a stale
+   * index; the original sync error remains the reported failure.
+   */
+  @Remote('pullRepo')
+  async pullRepo(repoId: string, branch?: string): Promise<HostSnapshot> {
+    let resolvedBranch: string | undefined
+    try {
+      const id = nonEmptyString(repoId, 'repoId')
+      await this.withRepoLock(id, async () => {
+        const resolved = await resolveBranch(this.manager, id, branch, this.lifetime.signal)
+        resolvedBranch = resolved.branch
+        let syncError: unknown
+        try {
+          await syncRemoteBranch({ manager: this.manager, search: this.search }, id, resolved.branch, {
+            strict: true, signal: this.lifetime.signal,
+          })
+        } catch (error: unknown) { syncError = error }
+        let cacheError: unknown
+        try {
+          await this.search.ensureFresh(id, resolved.branch, this.lifetime.signal)
+        } catch (error: unknown) { cacheError = error }
+        if (syncError !== undefined) throw syncError
+        if (cacheError !== undefined) throw cacheError
+      })
+      await this.prompt.refreshAll()
+      this.emitChange('repo-pulled', { repoId: id, branch: resolvedBranch })
+      return await this.snapshot()
+    } catch (error: unknown) {
+      await this.prompt.refreshAll().catch(() => undefined)
+      fail(error)
+    }
   }
 
   /** Retry safe reconciliation of a pending commit / recovery marker without ever forcing a checkout. */

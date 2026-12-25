@@ -57,6 +57,8 @@ export declare class VicissitudePlumeService extends TypertRemoteService {
     private readonly locks;
     private readonly lifetime;
     private started;
+    /** Resolves after the non-blocking startup synchronization pass settled (awaitable by tests/callers). */
+    startupSync: Promise<void>;
     constructor(ctx: Context, config: {
         readonly stateDir: string;
     });
@@ -71,6 +73,12 @@ export declare class VicissitudePlumeService extends TypertRemoteService {
      * refresh only after a fast-forward actually changed local refs.
      */
     private syncSessionRepository;
+    /**
+     * Non-blocking startup pass over every configured repository, sequentially.
+     * Uses the non-strict sync (failures become branch state) and a disposed
+     * plugin stops between repositories; no repository failure escapes here.
+     */
+    private runStartupSync;
     private snapshot;
     /** Read the complete secret-free settings snapshot. */
     state(): Promise<HostSnapshot>;
@@ -90,6 +98,14 @@ export declare class VicissitudePlumeService extends TypertRemoteService {
     deleteRepo(repoId: string): Promise<HostSnapshot>;
     /** Fetch and fast-forward one branch when safe, then retry its push without force; merge/rebase remain disabled. */
     retrySync(repoId: string, branch?: string): Promise<HostSnapshot>;
+    /**
+     * Pull one branch (default branch when omitted): fetch origin, fast-forward
+     * only a local ancestor, rebuild that branch's search index, then refresh
+     * prompt caches. Never pushes, merges, rebases, or force-pushes. The cache
+     * is checked even when the strict sync fails so callers never keep a stale
+     * index; the original sync error remains the reported failure.
+     */
+    pullRepo(repoId: string, branch?: string): Promise<HostSnapshot>;
     /** Retry safe reconciliation of a pending commit / recovery marker without ever forcing a checkout. */
     repairRepo(repoId: string): Promise<HostSnapshot>;
     /** Test a remote location with an optional stored credential. */

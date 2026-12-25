@@ -97,6 +97,21 @@ describe('vicissitudePlume client RPC adapter', () => {
     await expect(api.state(new AbortController().signal)).rejects.toMatchObject({ code: 'vicissitudePlume/WIKI_REPO_UNAVAILABLE' })
   })
 
+  it('maps pullRepo to its own endpoint with an optional branch and normalizes the returned snapshot', async () => {
+    const { rpc, calls } = fakeRpc({ repos: [{ repoId: 'repo_1', name: 'Pulled' }], credentials: [], stateDir: '/tmp/state' })
+    const api = createVicissitudePlumeApi(rpc)
+    const signal = new AbortController().signal
+    const snapshot = await api.pullRepo('repo_1', signal)
+    await api.pullRepo('repo_1', signal, 'feature')
+    expect(calls).toEqual([
+      { endpoint: ENDPOINTS.pullRepo, payload: { args: { repoId: 'repo_1' } } },
+      { endpoint: ENDPOINTS.pullRepo, payload: { args: { repoId: 'repo_1', branch: 'feature' } } },
+    ])
+    expect(ENDPOINTS.pullRepo).toBe('vicissitudePlume/pullRepo')
+    expect(snapshot.repos[0]).toMatchObject({ repoId: 'repo_1', name: 'Pulled' })
+    expect(snapshot.repos[0]?.availableBranches).toEqual([])
+  })
+
   it('forwards branch on browse/search/read/history/lint and targeted retrySync, and keeps error details', async () => {
     const { rpc, calls } = fakeRpc({ repoId: 'repo_1', branch: 'feature', head: 'head', availableBranches: ['feature', 'main'], pages: [] })
     const api = createVicissitudePlumeApi(rpc)
@@ -215,6 +230,12 @@ describe('client locale completeness and component smoke rendering', () => {
     expect(en.statusSynced).toBe('Synced')
     expect(zh.memoryPrompt).toBe('记忆提示词')
     expect(en.memoryPrompt).toBe('Memory prompt')
+    expect(zh.pullRepo).toBe('拉代码并重建索引')
+    expect(en.pullRepo).toBe('Pull code and rebuild index')
+    expect(zh.pullingRepo).toContain('正在')
+    expect(en.pullingRepo).toContain('Pulling')
+    expect(zh.pullDone).toContain('重建索引')
+    expect(en.pullDone).toContain('rebuilt the index')
     expect(zh.memoryPromptRestoreDefault).toBe('恢复默认')
     expect(en.memoryPromptRestoreDefault).toBe('Restore default')
     expect(zh.memoryPromptText).toBe('提示词内容')

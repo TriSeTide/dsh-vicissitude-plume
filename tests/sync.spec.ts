@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,6 +15,7 @@ import { executeWikiCommit } from '../src/wiki/commit.ts'
 import { syncRemoteBranch } from '../src/repo/remote-sync.ts'
 import { syncForBranch } from '../src/repo/manager.ts'
 import { serializePage } from '../src/wiki/pages.ts'
+import { searchCachePath } from '../src/wiki/search.ts'
 import { WIKI_OVERVIEW_SECTION_NAME } from '../src/session/prompt-injection.ts'
 import { createBareRemote, createHarness, commitAll, git, MemoryCredentials } from './helpers.ts'
 
@@ -48,6 +50,18 @@ async function firePreStep(ctx: Context, agent: Agent, turn: number, step: numbe
     messages: [], turn, step, signal, modelSelection: { provider: 'mock', model: 'mock' },
   }, async () => ({ kind: 'enter' as const, messages: [] }))
   return decision.kind
+}
+
+async function mountServiceHost(stateDir: string, agentId: SessionId, cwd: string) {
+  const ctx = new Context()
+  await mountAgentLoopTestDependencies(ctx, { systemPrompt: { personaPrefix: '', personaSuffix: '' } })
+  ctx.reflect.provide('credentials', new MemoryCredentials())
+  const harness = await mountAgentLoopTestHarness(ctx)
+  const agent = await harness.create(agentId, { provider: 'mock', model: 'mock' }, { cwd })
+  const fiber = await ctx.plugin(VicissitudePlume, { stateDir })
+  const service = ctx.get('vicissitudePlume') as VicissitudePlumeService
+  onTestFinished(async () => { await ctx.fiber.dispose().catch(() => undefined) })
+  return { ctx, agent, fiber, service }
 }
 
 describe('event-driven remote fast-forward and wiki_commit preflight', () => {
@@ -456,4 +470,236 @@ describe('event-driven remote fast-forward and wiki_commit preflight', () => {
     expect(await git(localB, ['status', '--porcelain'])).toBe('')
     expect(existsSync(join(localB, 'wiki', 'generic-remote.md'))).toBe(true)
   })
+
+  it('pulls every configured repository default branch once during startup without blocking init, rebuilds FTS + overview, and records per-repo failures', async () => {
+    const hostRoot = await mkdtemp(join(tmpdir(), 'vp-startup-sync-'))
+    const project = join(hostRoot, 'project')
+    await mkdir(project, { recursive: true })
+    const stateDir = join(hostRoot, 'state')
+    onTestFinished(async () => { await rm(hostRoot, { recursive: true, force: true }).catch(() => undefined) })
+    const a = await createHarness()
+    onTestFinished(a.cleanup)
+    const bare = await createBareRemote(a.root)
+    const url = pathToFileURL(bare).href
+    const viewA = await a.manager.addRepository({ name: 'Startup Wiki A', location: url, autoPush: true })
+    const ctxA = { manager: a.manager, search: a.search, repoId: viewA.repoId, sessionId: 'session-startup-a' }
+    const oldOverview = '# Overview\n\nSTARTUPOLD overview word.'
+    const c1 = await executeWikiCommit(ctxA, {
+      idempotencyKey: 'startup-seed',
+      operations: [
+        { op: 'create', title: 'Overview', path: 'wiki/overview.md', body: oldOverview },
+        createOp('wiki/startup-seed.md', 'Startup Seed', 'STARTUPSEEDWORD seed.\n'),
+      ],
+    })
+    const overviewPage = c1.pages.find(page => page.path === 'wiki/overview.md')!
+    const agentId = SessionId('startup-sync-agent')
+
+    // First load configures two repositories and a selected Session; then the
+    // process goes away, mimicking a DSH restart.
+    let host = await mountServiceHost(stateDir, agentId, project)
+    const added = await host.service.addRepo({ name: 'Startup Good', location: url, autoPush: true })
+    const good = added.repos.find(repo => repo.name === 'Startup Good')!
+    const addedBad = await host.service.addRepo({ name: 'Startup Bad', location: url, autoPush: true })
+    const bad = addedBad.repos.find(repo => repo.name === 'Startup Bad')!
+    await git(bad.localPath, ['remote', 'set-url', 'origin', pathToFileURL(join(a.root, 'missing-startup.git')).href])
+    await host.service.setSessionRepo({ sessionId: agentId, repoId: good.repoId })
+    await host.service.startupSync
+    await host.ctx.fiber.dispose()
+
+    const newOverview = '# Overview\n\nSTARTUPNEW overview word.'
+    const c2 = await executeWikiCommit(ctxA, {
+      idempotencyKey: 'startup-new',
+      operations: [
+        { op: 'revise', pageId: overviewPage.pageId, baseRevision: overviewPage.revision, body: newOverview },
+        createOp('wiki/startup-new.md', 'Startup New', 'STARTUPNEWWORD new.\n'),
+      ],
+    })
+    expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(c2.changeSetId)
+
+    // Real startup path: mounting the plugin launches the non-blocking pass.
+    host = await mountServiceHost(stateDir, agentId, project)
+    expect(host.service.startupSync).toBeInstanceOf(Promise)
+    await host.service.startupSync
+    const goodRecord = await host.service.manager.requireRecord(good.repoId)
+    expect(await git(goodRecord.localPath, ['rev-parse', 'HEAD'])).toBe(c2.changeSetId)
+    expect(await git(goodRecord.localPath, ['status', '--porcelain'])).toBe('')
+    expect(existsSync(join(goodRecord.localPath, 'wiki', 'startup-new.md'))).toBe(true)
+    expect(await host.service.search.inspectCache(good.repoId)).toMatchObject({ exists: true, fresh: true, head: c2.changeSetId })
+    expect(await overviewOf(host.ctx, host.agent)).toBe(newOverview)
+    const found = await host.service.toolSearch(agentId, false, { query: 'STARTUPNEWWORD' }, new AbortController().signal)
+    expect(found.items.map(item => item.title)).toContain('Startup New')
+    expect(found.index.status).toBe('fresh')
+
+    const badRecord = await host.service.manager.requireRecord(bad.repoId)
+    expect(badRecord.sync.state).toBe('failed')
+    expect(badRecord.sync.lastErrorCode).toBe('WIKI_GIT_FAILED')
+    expect(badRecord.sync.lastError).toContain('remote update check failed')
+    expect(await git(badRecord.localPath, ['rev-parse', 'HEAD'])).not.toBe(c2.changeSetId)
+  }, 240_000)
+
+  it('pullRepo rebuilds the index even when up to date, fast-forwards behind branches, keeps local-ahead pending without pushing, and rejects diverged histories while still ensuring cache freshness', async () => {
+    const hostRoot = await mkdtemp(join(tmpdir(), 'vp-manual-pull-'))
+    const project = join(hostRoot, 'project')
+    await mkdir(project, { recursive: true })
+    const stateDir = join(hostRoot, 'state')
+    onTestFinished(async () => { await rm(hostRoot, { recursive: true, force: true }).catch(() => undefined) })
+    const a = await createHarness()
+    onTestFinished(a.cleanup)
+    const bare = await createBareRemote(a.root)
+    const url = pathToFileURL(bare).href
+    const viewA = await a.manager.addRepository({ name: 'Manual Pull A', location: url, autoPush: true })
+    const ctxA = { manager: a.manager, search: a.search, repoId: viewA.repoId, sessionId: 'session-manual-a' }
+    const oldOverview = '# Overview\n\nPULLOLD overview word.'
+    const c1 = await executeWikiCommit(ctxA, {
+      idempotencyKey: 'pull-seed',
+      operations: [
+        { op: 'create', title: 'Overview', path: 'wiki/overview.md', body: oldOverview },
+        createOp('wiki/pull-seed.md', 'Pull Seed', 'PULLSEEDWORD seed.\n'),
+      ],
+    })
+    const overviewPage = c1.pages.find(page => page.path === 'wiki/overview.md')!
+    const agentId = SessionId('manual-pull-agent')
+    const host = await mountServiceHost(stateDir, agentId, project)
+    await host.service.startupSync
+    const added = await host.service.addRepo({ name: 'Manual Pull B', location: url, autoPush: true })
+    const repo = added.repos.find(candidate => candidate.name === 'Manual Pull B')!
+    const local = repo.localPath
+    await host.service.setSessionRepo({ sessionId: agentId, repoId: repo.repoId })
+    const signal = new AbortController().signal
+    expect(await git(local, ['rev-parse', 'HEAD'])).toBe(c1.changeSetId)
+    expect(await overviewOf(host.ctx, host.agent)).toBe(oldOverview)
+    const events: Record<string, unknown>[] = []
+    ;(host.ctx as unknown as { on(event: string, listener: (payload: Record<string, unknown>) => void): unknown })
+      .on('vicissitude-plume/change', payload => { events.push(payload) })
+
+    // Up to date: pullRepo still force-checks a missing/stale index.
+    const seeded = await host.service.toolSearch(agentId, false, { query: 'PULLSEEDWORD' }, signal)
+    expect(seeded.items.map(item => item.title)).toContain('Pull Seed')
+    expect(seeded.index.status).toBe('rebuilt')
+    const cacheFile = searchCachePath(local, 'main', 'main')
+    await rm(cacheFile, { force: true })
+    expect(await host.service.search.inspectCache(repo.repoId)).toMatchObject({ exists: false })
+    const upToDateSnapshot = await host.service.pullRepo(repo.repoId)
+    expect(upToDateSnapshot.repos.find(candidate => candidate.repoId === repo.repoId)?.head).toBe(c1.changeSetId)
+    expect(await host.service.search.inspectCache(repo.repoId)).toMatchObject({ exists: true, fresh: true, head: c1.changeSetId })
+    let record = await host.service.manager.requireRecord(repo.repoId)
+    expect(record.sync.state).toBe('synced')
+    expect(record.sync.lastAttemptAt).not.toBeNull()
+    expect(events.some(event => event['action'] === 'repo-pulled' && event['branch'] === 'main')).toBe(true)
+
+    // Behind: a checked-out default branch fast-forwards, refreshes FTS + overview, never pushes.
+    const newOverview = '# Overview\n\nPULLNEW overview word.'
+    const c2 = await executeWikiCommit(ctxA, {
+      idempotencyKey: 'pull-new',
+      operations: [
+        { op: 'revise', pageId: overviewPage.pageId, baseRevision: overviewPage.revision, body: newOverview },
+        createOp('wiki/pull-beta.md', 'Pull Beta', 'PULLBETAWORD beta.\n'),
+      ],
+    })
+    const pulled = await host.service.pullRepo(repo.repoId)
+    expect(pulled.repos.find(candidate => candidate.repoId === repo.repoId)?.head).toBe(c2.changeSetId)
+    expect(await git(local, ['rev-parse', 'HEAD'])).toBe(c2.changeSetId)
+    expect(await git(local, ['status', '--porcelain'])).toBe('')
+    expect(existsSync(join(local, 'wiki', 'pull-beta.md'))).toBe(true)
+    expect(await host.service.search.inspectCache(repo.repoId)).toMatchObject({ exists: true, fresh: true, head: c2.changeSetId })
+    expect(await overviewOf(host.ctx, host.agent)).toBe(newOverview)
+    const beta = await host.service.toolSearch(agentId, false, { query: 'PULLBETAWORD' }, signal)
+    expect(beta.items.map(item => item.title)).toContain('Pull Beta')
+    expect(beta.index.status).toBe('fresh')
+    expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(c2.changeSetId)
+
+    // Local ahead: pullRepo succeeds, leaves the local commit pending, and does not push.
+    await host.service.updateRepo({ repoId: repo.repoId, patch: { autoPush: false } })
+    const localCommit = await host.service.toolCommit(agentId, false, {
+      idempotencyKey: 'pull-local-ahead',
+      operations: [createOp('wiki/pull-local.md', 'Pull Local', 'PULLLOCALWORD local only.\n')],
+    }, signal)
+    expect(localCommit.sync.state).toBe('pending')
+    expect(localCommit.sync.commitsAhead).toBe(1)
+    expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(c2.changeSetId)
+    const aheadSnapshot = await host.service.pullRepo(repo.repoId)
+    expect(aheadSnapshot.repos.find(candidate => candidate.repoId === repo.repoId)?.head).toBe(localCommit.changeSetId)
+    expect(await git(local, ['rev-parse', 'HEAD'])).toBe(localCommit.changeSetId)
+    expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(c2.changeSetId)
+    record = await host.service.manager.requireRecord(repo.repoId)
+    expect(record.sync).toMatchObject({ state: 'pending', commitsAhead: 1 })
+    expect(await host.service.search.inspectCache(repo.repoId)).toMatchObject({ exists: true, fresh: true, head: localCommit.changeSetId })
+
+    // Diverged: strict rejection preserves HEAD/worktree/remote, still checks the cache, and emits no success.
+    const c3 = await executeWikiCommit(ctxA, {
+      idempotencyKey: 'pull-remote-diverge',
+      operations: [createOp('wiki/pull-remote.md', 'Pull Remote', 'PULLREMOTEWORD.\n')],
+    })
+    await rm(cacheFile, { force: true })
+    const beforeEvents = events.length
+    await expect(host.service.pullRepo(repo.repoId)).rejects.toMatchObject({ code: 'vicissitudePlume/WIKI_REMOTE_DIVERGED' })
+    expect(await git(local, ['rev-parse', 'HEAD'])).toBe(localCommit.changeSetId)
+    expect(await git(local, ['status', '--porcelain'])).toBe('')
+    expect(existsSync(join(local, 'wiki', 'pull-remote.md'))).toBe(false)
+    expect(existsSync(join(local, 'wiki', 'pull-local.md'))).toBe(true)
+    expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(c3.changeSetId)
+    record = await host.service.manager.requireRecord(repo.repoId)
+    expect(record.sync.state).toBe('diverged')
+    expect(record.sync.lastErrorCode).toBe('WIKI_REMOTE_DIVERGED')
+    expect(await host.service.search.inspectCache(repo.repoId)).toMatchObject({ exists: true, fresh: true, head: localCommit.changeSetId })
+    expect(events.slice(beforeEvents).some(event => event['action'] === 'repo-pulled')).toBe(false)
+
+    // A local repository with no origin is a successful no-op that still ensures its cache.
+    const localAdded = await host.service.addRepo({ name: 'Manual Local', location: join(hostRoot, 'manual-local') })
+    const localRepo = localAdded.repos.find(candidate => candidate.name === 'Manual Local')!
+    await rm(searchCachePath(localRepo.localPath, 'main', 'main'), { force: true })
+    const localSnapshot = await host.service.pullRepo(localRepo.repoId)
+    expect(localSnapshot.repos.find(candidate => candidate.repoId === localRepo.repoId)?.head).toBe(localRepo.head)
+    const localRecord = await host.service.manager.requireRecord(localRepo.repoId)
+    expect(localRecord.sync.state).toBe('idle')
+    expect(await host.service.search.inspectCache(localRepo.repoId)).toMatchObject({ exists: true, fresh: true })
+  }, 300_000)
+
+  it('pullRepo reports fetch authentication failures without touching HEAD and still ensures the search cache', async () => {
+    const hostRoot = await mkdtemp(join(tmpdir(), 'vp-pull-auth-'))
+    const project = join(hostRoot, 'project')
+    await mkdir(project, { recursive: true })
+    const stateDir = join(hostRoot, 'state')
+    onTestFinished(async () => { await rm(hostRoot, { recursive: true, force: true }).catch(() => undefined) })
+    const a = await createHarness()
+    onTestFinished(a.cleanup)
+    const bare = await createBareRemote(a.root)
+    const url = pathToFileURL(bare).href
+    const viewA = await a.manager.addRepository({ name: 'Auth Wiki A', location: url, autoPush: true })
+    const ctxA = { manager: a.manager, search: a.search, repoId: viewA.repoId, sessionId: 'session-auth-a' }
+    await executeWikiCommit(ctxA, {
+      idempotencyKey: 'auth-seed',
+      operations: [createOp('wiki/auth-seed.md', 'Auth Seed', 'AUTHSEEDWORD.\n')],
+    })
+    const agentId = SessionId('pull-auth-agent')
+    const host = await mountServiceHost(stateDir, agentId, project)
+    await host.service.startupSync
+    const added = await host.service.addRepo({ name: 'Auth Pull B', location: url, autoPush: true })
+    const repo = added.repos.find(candidate => candidate.name === 'Auth Pull B')!
+    const local = repo.localPath
+    await host.service.setSessionRepo({ sessionId: agentId, repoId: repo.repoId })
+    const headBefore = await git(local, ['rev-parse', 'HEAD'])
+
+    const server = createServer((_request, response) => {
+      response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="wiki"' })
+      response.end('authentication required')
+    })
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => { resolve() })
+    })
+    onTestFinished(() => new Promise<void>(resolve => { server.close(() => { resolve() }) }))
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('test HTTP server has no port')
+    await rm(searchCachePath(local, 'main', 'main'), { force: true })
+    await git(local, ['remote', 'set-url', 'origin', `http://127.0.0.1:${String(address.port)}/wiki.git`])
+    await expect(host.service.pullRepo(repo.repoId)).rejects.toMatchObject({ code: 'vicissitudePlume/WIKI_AUTH_FAILED' })
+    expect(await git(local, ['rev-parse', 'HEAD'])).toBe(headBefore)
+    expect(await git(local, ['status', '--porcelain'])).toBe('')
+    const record = await host.service.manager.requireRecord(repo.repoId)
+    expect(record.sync.state).toBe('failed')
+    expect(record.sync.lastErrorCode).toBe('WIKI_AUTH_FAILED')
+    expect(record.sync.lastError).toContain('remote update check failed')
+    expect(await host.service.search.inspectCache(repo.repoId)).toMatchObject({ exists: true, fresh: true, head: headBefore })
+  }, 180_000)
 })

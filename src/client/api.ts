@@ -158,7 +158,7 @@ export class VicissitudePlumeRemoteError extends Error {
 
 export const ENDPOINTS = {
   state: 'vicissitudePlume/state', addRepo: 'vicissitudePlume/addRepo', updateRepo: 'vicissitudePlume/updateRepo',
-  setRepoPrompt: 'vicissitudePlume/setRepoPrompt', deleteRepo: 'vicissitudePlume/deleteRepo', retrySync: 'vicissitudePlume/retrySync', repairRepo: 'vicissitudePlume/repairRepo',
+  setRepoPrompt: 'vicissitudePlume/setRepoPrompt', deleteRepo: 'vicissitudePlume/deleteRepo', retrySync: 'vicissitudePlume/retrySync', pullRepo: 'vicissitudePlume/pullRepo', repairRepo: 'vicissitudePlume/repairRepo',
   testConnection: 'vicissitudePlume/testConnection', testRepo: 'vicissitudePlume/testRepo',
   addCredential: 'vicissitudePlume/addCredential', updateCredential: 'vicissitudePlume/updateCredential',
   setCredentialSecret: 'vicissitudePlume/setCredentialSecret', clearCredentialSecret: 'vicissitudePlume/clearCredentialSecret',
@@ -224,6 +224,7 @@ export interface VicissitudePlumeApi {
   setRepoPrompt(repoId: string, prompt: RepositoryPrompt, signal: AbortSignal): Promise<HostSnapshot>
   deleteRepo(repoId: string, signal: AbortSignal): Promise<HostSnapshot>
   retrySync(repoId: string, signal: AbortSignal, branch?: string): Promise<HostSnapshot>
+  pullRepo(repoId: string, signal: AbortSignal, branch?: string): Promise<HostSnapshot>
   repairRepo(repoId: string, signal: AbortSignal): Promise<HostSnapshot>
   testConnection(location: string, credentialRef: string | null, signal: AbortSignal): Promise<ConnectionTestResult>
   testRepo(repoId: string, signal: AbortSignal): Promise<ConnectionTestResult>
@@ -264,6 +265,7 @@ export function createVicissitudePlumeApi(rpc: Pick<ClientConnectionRpc, 'call'>
     setRepoPrompt: async (repoId, prompt, signal) => snapshot(ENDPOINTS.setRepoPrompt, { input: { repoId, prompt } }, signal),
     deleteRepo: async (repoId, signal) => snapshot(ENDPOINTS.deleteRepo, { repoId }, signal),
     retrySync: async (repoId, signal, branch) => snapshot(ENDPOINTS.retrySync, branch === undefined ? { repoId } : { repoId, branch }, signal),
+    pullRepo: async (repoId, signal, branch) => snapshot(ENDPOINTS.pullRepo, branch === undefined ? { repoId } : { repoId, branch }, signal),
     repairRepo: async (repoId, signal) => snapshot(ENDPOINTS.repairRepo, { repoId }, signal),
     testConnection: async (location, credentialRef, signal) => await invoke(ENDPOINTS.testConnection, { input: { location, credentialRef } }, signal) as ConnectionTestResult,
     testRepo: async (repoId, signal) => await invoke(ENDPOINTS.testRepo, { repoId }, signal) as ConnectionTestResult,
