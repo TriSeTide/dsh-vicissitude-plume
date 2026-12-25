@@ -6,6 +6,7 @@
 import { type StateStore } from '../state.ts';
 import type { PendingReconcile, RepositoryInput, RepositoryPatch, RepositoryRecord, RepoView, SyncState } from '../types.ts';
 import { CredentialService } from './credentials.ts';
+import { RepoGit } from './exec.ts';
 import { GitAskpass } from './git.ts';
 /** Whether a location string denotes a remote (or URL) rather than a local path. */
 export declare function isRemoteLocation(location: string): boolean;
@@ -31,6 +32,8 @@ export declare class RepoManager {
     /** Absolute plugin state directory. */
     get stateDir(): string;
     private gitFor;
+    /** Bound Git runner (stored credential + askpass) for one configured repository. */
+    gitForRepo(repoId: string): Promise<RepoGit>;
     private validateBranch;
     private assertCredentialExists;
     private hasOrigin;
@@ -54,12 +57,13 @@ export declare class RepoManager {
     markRecovery(repoId: string, message: string | null): Promise<void>;
     /** Remove repository configuration while keeping all files and bindings. */
     removeRepository(repoId: string): Promise<void>;
-    private setBranchSync;
+    /** Persist one branch's sync state; the default branch keeps using `record.sync`. */
+    setBranchSync(repoId: string, branch: string, sync: SyncState): Promise<void>;
     /** After a successful commit: mark pending, maybe auto-push, never throw for push failure. */
     afterCommit(repoId: string, branch: string, signal?: AbortSignal): Promise<SyncState>;
     /** Push one local branch to its same-named remote branch without force. Records per-branch state. */
     pushNow(repoId: string, branch?: string, signal?: AbortSignal): Promise<SyncState>;
-    /** Retry a failed/pending push for one branch (default branch by default) without touching remote history. */
+    /** Push one branch without force (default branch by default); callers fetch and fast-forward first. */
     retrySync(repoId: string, branch?: string): Promise<RepoView>;
     /** Test reachability of a remote (or validity of a local path) without changing state. */
     testConnection(input: {

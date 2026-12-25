@@ -72,6 +72,8 @@ export interface CommitContext {
     readonly search: SearchService;
     readonly repoId: string;
     readonly sessionId: string;
+    /** Refresh prompt/overview caches after a pre-commit fast-forward moved local refs. */
+    readonly onRemoteAdvanced?: () => Promise<void> | void;
 }
 /** Test-only hooks; production calls omit them. */
 export interface CommitHooks {

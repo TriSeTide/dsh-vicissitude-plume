@@ -25,6 +25,8 @@ import { WikiService, type HistoryInput, type ReadInput } from './wiki/service.t
 import { executeWikiCommit, type WikiCommitInput, type WikiCommitResult } from './wiki/commit.ts'
 import { defineWikiTools } from './tools.ts'
 import { reconcileBeforeWrite } from './repo/reconcile.ts'
+import { syncRemoteBranch, type RemoteSyncResult } from './repo/remote-sync.ts'
+import { resolveBranch } from './repo/branches.ts'
 
 export interface HostSnapshot {
   readonly repos: readonly RepoView[]
@@ -110,6 +112,15 @@ export class VicissitudePlumeService extends TypertRemoteService {
     this.ctx.on('session/created', (session) => {
       void this.bindings.ensure(session.id, session.header.cwd).catch(() => undefined)
     })
+    // Event-driven remote synchronization: only the first step of each turn
+    // fetches origin (no timer and no per-substep network calls). Sync errors
+    // are recorded in branch sync state and never reject the step.
+    this.ctx.on('agent/pre-step', async (payload, next) => {
+      if (payload.step === 1 && !payload.signal.aborted) {
+        await this.syncSessionRepository(payload.agent.session.id, payload.agent.session.header.cwd, payload.signal)
+      }
+      return await next()
+    })
     this.ctx.effect(() => () => { /* listeners are owned by ctx and disposed with it */ }, 'vicissitude-plume.listeners')
     // Optional pure display metadata: no hard dependency on Relentless-Sword.
     this.ctx.inject(['relentlessSword'], (scope) => {
@@ -146,6 +157,31 @@ export class VicissitudePlumeService extends TypertRemoteService {
     } finally {
       release()
     }
+  }
+
+  /**
+   * Best-effort sync of one Session's selected repository before a model step.
+   * Never throws: the branch sync state carries any failure, and prompt caches
+   * refresh only after a fast-forward actually changed local refs.
+   */
+  private async syncSessionRepository(sessionId: string, cwd: string | undefined, signal: AbortSignal): Promise<void> {
+    try {
+      if (this.lifetime.signal.aborted) return
+      const binding = await this.bindings.ensureBinding(sessionId, cwd, signal)
+      if (binding.repoId === null) return
+      const repoId = binding.repoId
+      const result: RemoteSyncResult | undefined = await this.withRepoLock(repoId, async () => {
+        if (this.lifetime.signal.aborted) return undefined
+        return await syncRemoteBranch({ manager: this.manager, search: this.search }, repoId, undefined, { signal })
+      })
+      if (result === undefined) return
+      if (result.changed) await this.prompt.refreshAll()
+      if (result.changed || result.status === 'failed' || result.status === 'diverged') {
+        this.emitChange(result.changed ? 'repo-auto-synced' : 'repo-sync-failed', {
+          repoId, branch: result.branch, status: result.status,
+        })
+      }
+    } catch { /* pre-step sync is best-effort; recorded state is the visible outcome */ }
   }
 
   private async snapshot(): Promise<HostSnapshot> {
@@ -213,12 +249,20 @@ export class VicissitudePlumeService extends TypertRemoteService {
     } catch (error: unknown) { fail(error) }
   }
 
-  /** Retry a pending push without pull/rebase/force. */
+  /** Fetch and fast-forward one branch when safe, then retry its push without force; merge/rebase remain disabled. */
   @Remote('retrySync')
   async retrySync(repoId: string, branch?: string): Promise<HostSnapshot> {
     try {
-      await this.manager.retrySync(nonEmptyString(repoId, 'repoId'), branch)
-      this.emitChange('repo-synced', { repoId, ...(branch === undefined ? {} : { branch }) })
+      const id = nonEmptyString(repoId, 'repoId')
+      await this.withRepoLock(id, async () => {
+        const resolved = await resolveBranch(this.manager, id, branch, this.lifetime.signal)
+        await syncRemoteBranch({ manager: this.manager, search: this.search }, id, resolved.branch, {
+          strict: true, signal: this.lifetime.signal,
+        })
+        await this.manager.retrySync(id, branch)
+      })
+      await this.prompt.refreshAll()
+      this.emitChange('repo-synced', { repoId: id, ...(branch === undefined ? {} : { branch }) })
       return await this.snapshot()
     } catch (error: unknown) { fail(error) }
   }
@@ -467,13 +511,23 @@ export class VicissitudePlumeService extends TypertRemoteService {
   async toolCommit(sessionId: string | undefined, hasToolStep: boolean, input: WikiCommitInput, signal: AbortSignal): Promise<WikiCommitResult> {
     if (sessionId === undefined || sessionId === '') throw new WikiError('WIKI_ACTOR_REQUIRED', 'wiki_commit requires a calling Session')
     const repoId = await this.repoForTool(sessionId, hasToolStep)
-    const result = await this.withRepoLock(repoId, async () =>
-      await executeWikiCommit({ manager: this.manager, search: this.search, repoId, sessionId }, input, signal))
-    await this.prompt.refreshAll()
-    this.emitChange('tool-commit', {
-      repoId, branch: result.branch, createdBranch: result.createdBranch, replayed: result.replayed, changeSetId: result.changeSetId,
-    })
-    return result
+    try {
+      const result = await this.withRepoLock(repoId, async () =>
+        await executeWikiCommit({
+          manager: this.manager, search: this.search, repoId, sessionId,
+          onRemoteAdvanced: async () => { await this.prompt.refreshAll() },
+        }, input, signal))
+      await this.prompt.refreshAll()
+      this.emitChange('tool-commit', {
+        repoId, branch: result.branch, createdBranch: result.createdBranch, replayed: result.replayed, changeSetId: result.changeSetId,
+      })
+      return result
+    } catch (error: unknown) {
+      // A preflight fast-forward can move HEAD before the commit is rejected
+      // (for example a baseRevision conflict); still refresh the overview cache.
+      await this.prompt.refreshAll().catch(() => undefined)
+      throw error
+    }
   }
 }
 

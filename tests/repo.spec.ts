@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -286,7 +287,7 @@ describe('auto push, pending sync and diverged remote (AC-08)', () => {
     return { h, bare, url, view, ctx }
   }
 
-  it('pushes after a commit, keeps a local commit when push fails, and retries', async () => {
+  it('refuses a broken remote before committing, keeps a local commit when push fails, and retries', async () => {
     const { h, bare, url, view, ctx } = await seed()
     const first = await executeWikiCommit(ctx, {
       idempotencyKey: 'first-create',
@@ -298,11 +299,29 @@ describe('auto push, pending sync and diverged remote (AC-08)', () => {
     const local = await h.manager.requireRecord(view.repoId)
     const broken = pathToFileURL(join(h.root, 'missing.git')).href
     await git(local.localPath, ['remote', 'set-url', 'origin', broken])
+    const brokenHead = await git(local.localPath, ['rev-parse', 'HEAD'])
+    await expect(executeWikiCommit(ctx, {
+      idempotencyKey: 'second-create',
+      operations: [{ op: 'create', tempKey: 'b', title: 'Second', path: 'wiki/second.md', body: 'Second body.\n' }],
+    })).rejects.toMatchObject({ code: 'WIKI_GIT_FAILED', message: expect.stringContaining('nothing was committed or overwritten') })
+    expect(await git(local.localPath, ['rev-parse', 'HEAD'])).toBe(brokenHead)
+    expect(existsSync(join(local.localPath, 'wiki', 'second.md'))).toBe(false)
+    const failedView = await h.manager.view(await h.manager.requireRecord(view.repoId))
+    expect(failedView.sync.state).toBe('failed')
+    expect(failedView.sync.lastErrorCode).toBe('WIKI_GIT_FAILED')
+    expect(failedView.sync.lastError).toContain('remote update check failed')
+
+    await git(local.localPath, ['remote', 'set-url', 'origin', url])
+    // Fetch still works while pushes are rejected: the next commit is local and pending.
+    const hook = join(bare, 'hooks', 'pre-receive')
+    await writeFile(hook, '#!/bin/sh\necho "push rejected by test hook" >&2\nexit 1\n')
+    await chmod(hook, 0o755)
     const second = await executeWikiCommit(ctx, {
       idempotencyKey: 'second-create',
       operations: [{ op: 'create', tempKey: 'b', title: 'Second', path: 'wiki/second.md', body: 'Second body.\n' }],
     })
     expect(second.changeSetId).not.toBe(first.changeSetId)
+    expect(second.parentChangeSetId).toBe(first.changeSetId)
     expect(await git(local.localPath, ['rev-parse', 'HEAD'])).toBe(second.changeSetId)
     expect(second.sync.state).toBe('pending')
     expect(second.sync.lastError).not.toBeNull()
@@ -310,13 +329,13 @@ describe('auto push, pending sync and diverged remote (AC-08)', () => {
     const pendingView = await h.manager.view(await h.manager.requireRecord(view.repoId))
     expect(pendingView.status).toBe('sync-pending')
     expect(pendingView.commitsAhead).toBeGreaterThan(0)
-    await git(local.localPath, ['remote', 'set-url', 'origin', url])
+    await rm(hook, { force: true })
     const retried = await h.manager.retrySync(view.repoId)
     expect(retried.status).toBe('ready')
     expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(second.changeSetId)
   })
 
-  it('stops on a diverged remote without force pushing, pulling or rebasing', async () => {
+  it('fast-forwards a behind clone before committing and refuses a diverged remote without merging, rebasing or force pushing', async () => {
     const { h, bare, view, ctx } = await seed()
     const first = await executeWikiCommit(ctx, {
       idempotencyKey: 'div-init',
@@ -328,22 +347,52 @@ describe('auto push, pending sync and diverged remote (AC-08)', () => {
     const foreign = await commitAll(clone, 'foreign commit')
     await git(clone, ['push', 'origin', 'HEAD:refs/heads/main'])
     const local = await h.manager.requireRecord(view.repoId)
-    const beforeLocal = await git(local.localPath, ['rev-parse', 'HEAD'])
+
+    // A behind clone is fast-forwarded inside wiki_commit before the new child commit.
     const result = await executeWikiCommit(ctx, {
-      idempotencyKey: 'div-local',
-      operations: [{ op: 'create', tempKey: 'b', title: 'Local', path: 'wiki/local.md', body: 'Local body.\n' }],
+      idempotencyKey: 'ff-local',
+      operations: [{ op: 'create', tempKey: 'b', title: 'After Fast Forward', path: 'wiki/after-ff.md', body: 'After fast-forward.\n' }],
     })
-    expect(result.changeSetId).not.toBe(beforeLocal)
-    expect(result.sync.state).toBe('diverged')
-    expect(result.sync.lastErrorCode).toBe('WIKI_REMOTE_DIVERGED')
-    expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(foreign)
-    expect(await git(local.localPath, ['rev-parse', 'HEAD'])).toBe(result.changeSetId)
+    expect(result.parentChangeSetId).toBe(foreign)
+    expect(result.sync.state).toBe('synced')
+    expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(result.changeSetId)
+    expect(await git(local.localPath, ['rev-parse', 'HEAD^'])).toBe(foreign)
     expect(await git(local.localPath, ['status', '--porcelain'])).toBe('')
+    expect(await readFile(join(local.localPath, 'other.txt'), 'utf8')).toBe('foreign work\n')
+
+    // A local unpushed commit plus a new remote commit: true divergence.
+    await h.manager.updateRepository(view.repoId, { autoPush: false })
+    const localOnly = await executeWikiCommit(ctx, {
+      idempotencyKey: 'div-local',
+      operations: [{ op: 'create', tempKey: 'c', title: 'Local', path: 'wiki/local.md', body: 'Local body.\n' }],
+    })
+    expect(localOnly.sync.state).toBe('pending')
+    expect(localOnly.sync.commitsAhead).toBe(1)
+    const localHead = localOnly.changeSetId
+    await git(clone, ['fetch', 'origin'])
+    await git(clone, ['merge', '--ff-only', 'origin/main'])
+    await writeFile(join(clone, 'foreign-two.txt'), 'more foreign work\n')
+    const foreignTwo = await commitAll(clone, 'foreign commit two')
+    await git(clone, ['push', 'origin', 'HEAD:refs/heads/main'])
+
+    await expect(executeWikiCommit(ctx, {
+      idempotencyKey: 'div-refused',
+      operations: [{ op: 'create', tempKey: 'd', title: 'Local Two', path: 'wiki/local-two.md', body: 'Must not be written.\n' }],
+    })).rejects.toMatchObject({ code: 'WIKI_REMOTE_DIVERGED', message: expect.stringContaining('nothing was committed or overwritten') })
+    expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(foreignTwo)
+    expect(await git(local.localPath, ['rev-parse', 'HEAD'])).toBe(localHead)
+    expect(await git(local.localPath, ['status', '--porcelain'])).toBe('')
+    expect(existsSync(join(local.localPath, 'wiki', 'local-two.md'))).toBe(false)
+    expect(existsSync(join(local.localPath, 'foreign-two.txt'))).toBe(false)
+    expect(await readFile(join(local.localPath, 'wiki', 'local.md'), 'utf8')).toContain('Local body.')
     const view2 = await h.manager.view(await h.manager.requireRecord(view.repoId))
     expect(view2.status).toBe('diverged')
+    expect(view2.sync.lastErrorCode).toBe('WIKI_REMOTE_DIVERGED')
+    expect(view2.sync.commitsAhead).toBe(1)
     const retried = await h.manager.retrySync(view.repoId)
     expect(retried.status).toBe('diverged')
-    expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(foreign)
+    expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(foreignTwo)
+    expect(await git(local.localPath, ['rev-parse', 'HEAD'])).toBe(localHead)
     expect(first.replayed).toBe(false)
   })
 })

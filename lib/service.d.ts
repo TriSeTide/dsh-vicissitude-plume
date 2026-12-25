@@ -65,6 +65,12 @@ export declare class VicissitudePlumeService extends TypertRemoteService {
     private emitChange;
     /** Run a repository-mutating callback under the in-process repository lock. */
     withRepoLock<T>(repoId: string, task: () => Promise<T>): Promise<T>;
+    /**
+     * Best-effort sync of one Session's selected repository before a model step.
+     * Never throws: the branch sync state carries any failure, and prompt caches
+     * refresh only after a fast-forward actually changed local refs.
+     */
+    private syncSessionRepository;
     private snapshot;
     /** Read the complete secret-free settings snapshot. */
     state(): Promise<HostSnapshot>;
@@ -82,7 +88,7 @@ export declare class VicissitudePlumeService extends TypertRemoteService {
     }): Promise<HostSnapshot>;
     /** Delete repository configuration (files and bindings are kept). */
     deleteRepo(repoId: string): Promise<HostSnapshot>;
-    /** Retry a pending push without pull/rebase/force. */
+    /** Fetch and fast-forward one branch when safe, then retry its push without force; merge/rebase remain disabled. */
     retrySync(repoId: string, branch?: string): Promise<HostSnapshot>;
     /** Retry safe reconciliation of a pending commit / recovery marker without ever forcing a checkout. */
     repairRepo(repoId: string): Promise<HostSnapshot>;

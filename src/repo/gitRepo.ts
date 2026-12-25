@@ -56,6 +56,34 @@ export async function branchCommit(cwd: string, branch: string, signal?: AbortSi
   return oid === '' ? undefined : oid
 }
 
+/** Resolve origin's tracking ref for one branch to its commit, or undefined when it does not exist yet. */
+export async function remoteBranchCommit(cwd: string, branch: string, signal?: AbortSignal): Promise<string | undefined> {
+  const result = await runGit(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`], {
+    cwd, allowNonZero: true, ...(signal === undefined ? {} : { signal }),
+  })
+  if (result.code !== 0) return undefined
+  const oid = result.stdout.toString('utf8').trim()
+  return oid === '' ? undefined : oid
+}
+
+/** Whether one commit is a (non-strict) ancestor of another. */
+export async function isAncestor(cwd: string, ancestor: string, descendant: string, signal?: AbortSignal): Promise<boolean> {
+  const result = await runGit(['merge-base', '--is-ancestor', ancestor, descendant], {
+    cwd, allowNonZero: true, ...(signal === undefined ? {} : { signal }),
+  })
+  if (result.code === 0) return true
+  if (result.code === 1) return false
+  throw new WikiError('WIKI_GIT_FAILED', `git merge-base --is-ancestor failed: ${(result.stderr || result.stdout.toString('utf8')).trim()}`)
+}
+
+/** Count commits reachable from `to` but not from `from`. */
+export async function commitsBetween(cwd: string, from: string, to: string, signal?: AbortSignal): Promise<number> {
+  const count = await gitText(['rev-list', '--count', `${from}..${to}`], {
+    cwd, ...(signal === undefined ? {} : { signal }),
+  })
+  return Number(count) || 0
+}
+
 /** Whether the working tree (including untracked non-ignored files) is clean. */
 export async function worktreeStatus(cwd: string, signal?: AbortSignal): Promise<{ clean: boolean; changes: string[] }> {
   const current = await headCommit(cwd, signal === undefined ? {} : { signal })

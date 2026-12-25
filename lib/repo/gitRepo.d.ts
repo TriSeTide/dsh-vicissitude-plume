@@ -15,6 +15,12 @@ export declare function currentBranch(cwd: string, options?: Pick<RepoGitOptions
 export declare function listLocalBranches(cwd: string, signal?: AbortSignal): Promise<string[]>;
 /** Resolve exactly refs/heads/<branch> to its commit, or undefined when that branch does not exist. */
 export declare function branchCommit(cwd: string, branch: string, signal?: AbortSignal): Promise<string | undefined>;
+/** Resolve origin's tracking ref for one branch to its commit, or undefined when it does not exist yet. */
+export declare function remoteBranchCommit(cwd: string, branch: string, signal?: AbortSignal): Promise<string | undefined>;
+/** Whether one commit is a (non-strict) ancestor of another. */
+export declare function isAncestor(cwd: string, ancestor: string, descendant: string, signal?: AbortSignal): Promise<boolean>;
+/** Count commits reachable from `to` but not from `from`. */
+export declare function commitsBetween(cwd: string, from: string, to: string, signal?: AbortSignal): Promise<number>;
 /** Whether the working tree (including untracked non-ignored files) is clean. */
 export declare function worktreeStatus(cwd: string, signal?: AbortSignal): Promise<{
     clean: boolean;

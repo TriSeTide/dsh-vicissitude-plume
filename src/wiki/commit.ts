@@ -14,9 +14,10 @@ import { syncForBranch } from '../repo/manager.ts'
 import { branchNotFoundError, validateBranchName } from '../repo/branches.ts'
 import {
   branchCommit, commitInfo, currentBranch, listLocalBranches, listTree, parseTrailers, readBlobs,
-  worktreeStatus, type CommitInfo,
+  remoteBranchCommit, worktreeStatus, type CommitInfo,
 } from '../repo/gitRepo.ts'
 import { finishCommitReconcile, reconcileBeforeWrite } from '../repo/reconcile.ts'
+import { syncRemoteBranch } from '../repo/remote-sync.ts'
 import { runGit } from '../repo/git.ts'
 import type { SyncState } from '../types.ts'
 import {
@@ -481,6 +482,8 @@ export interface CommitContext {
   readonly search: SearchService
   readonly repoId: string
   readonly sessionId: string
+  /** Refresh prompt/overview caches after a pre-commit fast-forward moved local refs. */
+  readonly onRemoteAdvanced?: () => Promise<void> | void
 }
 
 /** Test-only hooks; production calls omit them. */
@@ -532,6 +535,32 @@ export async function executeWikiCommit(ctx: CommitContext, input: WikiCommitInp
     await reconcileBeforeWrite({ manager: ctx.manager, search: ctx.search }, ctx.repoId, targetBranch, signal)
     record = await ctx.manager.requireRecord(ctx.repoId)
   }
+
+  // Every wiki_commit first checks origin for the branch it will build on.
+  // Fast-forward the target (or the default branch when creating a new one)
+  // before reading HEAD, so the snapshot, baseRevision checks and parent
+  // commit all use the new remote HEAD. Unsafe fetches/histories throw and
+  // nothing is written; a missing origin is a no-op.
+  if (exists) {
+    const synced = await syncRemoteBranch({ manager: ctx.manager, search: ctx.search }, ctx.repoId, targetBranch, {
+      strict: true, ...(signal === undefined ? {} : { signal }),
+    })
+    if (synced.changed) await ctx.onRemoteAdvanced?.()
+  } else if (createBranch && targetBranch !== record.branch) {
+    const synced = await syncRemoteBranch({ manager: ctx.manager, search: ctx.search }, ctx.repoId, record.branch, {
+      strict: true, ...(signal === undefined ? {} : { signal }),
+    })
+    if (synced.changed) await ctx.onRemoteAdvanced?.()
+    const remoteTarget = await remoteBranchCommit(cwd, targetBranch, signal)
+    if (remoteTarget !== undefined) {
+      throw new WikiError(
+        'WIKI_REMOTE_DIVERGED',
+        `local branch ${targetBranch} does not exist but origin/${targetBranch} does; refusing to create a diverging local branch; nothing was committed`,
+        { details: { repoId: ctx.repoId, branch: targetBranch, remoteHead: remoteTarget } },
+      )
+    }
+  }
+  record = await ctx.manager.requireRecord(ctx.repoId)
   const fingerprint = branchRequestFingerprint(input.operations, note, targetBranch)
   const legacyFingerprint = legacyRequestFingerprint(input.operations, note)
 

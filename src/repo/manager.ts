@@ -117,6 +117,11 @@ export class RepoManager {
     return new RepoGit({ credentials: this.deps.credentials, askpass: this.deps.askpass }, repo)
   }
 
+  /** Bound Git runner (stored credential + askpass) for one configured repository. */
+  async gitForRepo(repoId: string): Promise<RepoGit> {
+    return this.gitFor(await this.requireRecord(repoId))
+  }
+
   private async validateBranch(branch: string): Promise<string> {
     return await validateBranchName(this.deps.stateDir, branch)
   }
@@ -485,7 +490,8 @@ export class RepoManager {
     })
   }
 
-  private async setBranchSync(repoId: string, branch: string, sync: SyncState): Promise<void> {
+  /** Persist one branch's sync state; the default branch keeps using `record.sync`. */
+  async setBranchSync(repoId: string, branch: string, sync: SyncState): Promise<void> {
     await this.deps.store.mutate((draft) => {
       const index = draft.repositories.findIndex(repo => repo.repoId === repoId)
       if (index === -1) return
@@ -549,7 +555,7 @@ export class RepoManager {
         const diverged = isDivergedPushFailure(stderr)
         const code = diverged ? 'WIKI_REMOTE_DIVERGED' : classifyGitFailure(stderr)
         const message = diverged
-          ? `remote branch ${target} has diverged; automatic pull, merge, rebase, or force-push is disabled — reconcile it manually`
+          ? `remote branch ${target} moved or diverged before the push; automatic merge, rebase, and force-push are disabled — automatic fast-forward happens before the next commit or retry, otherwise reconcile manually`
           : `push failed: ${redactText(stderr.trim() || `exit code ${String(result.code)}`)}`
         next = {
           state: diverged ? 'diverged' : 'pending',
@@ -572,7 +578,7 @@ export class RepoManager {
     return next
   }
 
-  /** Retry a failed/pending push for one branch (default branch by default) without touching remote history. */
+  /** Push one branch without force (default branch by default); callers fetch and fast-forward first. */
   async retrySync(repoId: string, branch?: string): Promise<RepoView> {
     const record = await this.requireRecord(repoId)
     const target = branch === undefined ? record.branch : await validateBranchName(record.localPath, branch)

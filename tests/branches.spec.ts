@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { onTestFinished } from 'vitest'
@@ -460,7 +460,10 @@ describe('per-branch sync state', () => {
     expect(record.sync.state).toBe('synced')
     expect(syncForBranch(record, 'feature').state).toBe('synced')
 
-    await git(localPath, ['remote', 'set-url', 'origin', pathToFileURL(join(h.root, 'missing-remote.git')).href])
+    // Fetch still works while pushes are rejected: the local commit stays pending on this branch only.
+    const hook = join(bare, 'hooks', 'pre-receive')
+    await writeFile(hook, '#!/bin/sh\necho "push rejected by test hook" >&2\nexit 1\n')
+    await chmod(hook, 0o755)
     const featureTwo = await executeWikiCommit(ctx, {
       idempotencyKey: 'remote-feature-2',
       branch: 'feature',
@@ -471,8 +474,25 @@ describe('per-branch sync state', () => {
     record = await h.manager.requireRecord(repoId)
     expect(record.sync.state).toBe('synced')
     expect(record.branchSync['feature']?.state).toBe('pending')
+    expect(record.branchSync['feature']?.commitsAhead).toBe(1)
+    expect(record.branchSync['feature']?.lastError).toBeTruthy()
+    expect(await git(bare, ['rev-parse', 'refs/heads/feature'])).toBe(feature.changeSetId)
+    expect(await git(localPath, ['rev-parse', 'refs/heads/feature'])).toBe(featureTwo.changeSetId)
+    await rm(hook, { force: true })
+
+    // A failed fetch refuses the commit and keeps the local-ahead pending state and commits.
+    await git(localPath, ['remote', 'set-url', 'origin', pathToFileURL(join(h.root, 'missing-remote.git')).href])
+    const featureHead = await git(localPath, ['rev-parse', 'refs/heads/feature'])
+    await expect(executeWikiCommit(ctx, {
+      idempotencyKey: 'remote-feature-3',
+      branch: 'feature',
+      operations: [createOp('wiki/feature-three.md', 'Feature Three', 'feature three\n')],
+    })).rejects.toMatchObject({ code: 'WIKI_GIT_FAILED', message: expect.stringContaining('nothing was committed or overwritten') })
+    expect(await git(localPath, ['rev-parse', 'refs/heads/feature'])).toBe(featureHead)
+    record = await h.manager.requireRecord(repoId)
+    expect(record.branchSync['feature']).toMatchObject({ state: 'pending', commitsAhead: 1, lastErrorCode: 'WIKI_GIT_FAILED' })
     const featurePendingError = record.branchSync['feature']?.lastError
-    expect(featurePendingError).toBeTruthy()
+    expect(featurePendingError).toContain('remote update check failed')
 
     await git(localPath, ['remote', 'set-url', 'origin', url])
     const mainTwo = await executeWikiCommit(ctx, {
@@ -482,8 +502,7 @@ describe('per-branch sync state', () => {
     expect(mainTwo.sync.state).toBe('synced')
     record = await h.manager.requireRecord(repoId)
     expect(record.sync.state).toBe('synced')
-    expect(record.branchSync['feature']?.state).toBe('pending')
-    expect(record.branchSync['feature']?.lastError).toBe(featurePendingError)
+    expect(record.branchSync['feature']).toMatchObject({ state: 'pending', commitsAhead: 1, lastError: featurePendingError })
     expect(await git(bare, ['rev-parse', 'refs/heads/feature'])).toBe(feature.changeSetId)
 
     const viewBefore = await h.manager.view(record)
@@ -498,13 +517,22 @@ describe('per-branch sync state', () => {
       code: 'WIKI_BRANCH_NOT_FOUND', message: expect.stringContaining('feature'),
     })
 
-    // Diverged state is also isolated to that branch and never force-pushed.
+    // Diverged state is isolated to one branch: a local unpushed commit plus a foreign remote commit on that branch.
     const side = await executeWikiCommit(ctx, {
       idempotencyKey: 'remote-side-1',
       branch: 'side',
       createBranch: true,
       operations: [createOp('wiki/side-one.md', 'Side One', 'side one\n')],
     })
+    expect(side.sync.state).toBe('synced')
+    await h.manager.updateRepository(repoId, { autoPush: false })
+    const sideLocal = await executeWikiCommit(ctx, {
+      idempotencyKey: 'remote-side-2',
+      branch: 'side',
+      operations: [createOp('wiki/side-two.md', 'Side Two', 'side two\n')],
+    })
+    expect(sideLocal.sync.state).toBe('pending')
+    expect(sideLocal.sync.commitsAhead).toBe(1)
     const clone = join(h.root, 'other-clone')
     await git(h.root, ['clone', bare, clone])
     await git(clone, ['checkout', '-q', 'side'])
@@ -512,19 +540,22 @@ describe('per-branch sync state', () => {
     const foreign = await commitAll(clone, 'foreign side commit')
     await git(clone, ['push', 'origin', 'HEAD:refs/heads/side'])
 
-    const sideTwo = await executeWikiCommit(ctx, {
-      idempotencyKey: 'remote-side-2',
+    await expect(executeWikiCommit(ctx, {
+      idempotencyKey: 'remote-side-3',
       branch: 'side',
-      operations: [createOp('wiki/side-two.md', 'Side Two', 'side two\n')],
-    })
-    expect(sideTwo.sync.state).toBe('diverged')
-    expect(sideTwo.sync.lastErrorCode).toBe('WIKI_REMOTE_DIVERGED')
+      operations: [createOp('wiki/side-three.md', 'Side Three', 'side three\n')],
+    })).rejects.toMatchObject({ code: 'WIKI_REMOTE_DIVERGED', message: expect.stringContaining('nothing was committed or overwritten') })
     expect(await git(bare, ['rev-parse', 'refs/heads/side'])).toBe(foreign)
-    expect(sideTwo.changeSetId).not.toBe(foreign)
+    expect(await git(localPath, ['rev-parse', 'refs/heads/side'])).toBe(sideLocal.changeSetId)
+    expect(await git(localPath, ['rev-parse', 'refs/heads/side^'])).toBe(side.changeSetId)
+    expect(await git(localPath, ['rev-parse', 'refs/heads/main'])).toBe(mainTwo.changeSetId)
+    expect(await git(localPath, ['symbolic-ref', '--short', 'HEAD'])).toBe('main')
+    expect(await git(localPath, ['status', '--porcelain'])).toBe('')
     record = await h.manager.requireRecord(repoId)
     expect(record.sync.state).toBe('synced')
     expect(record.branchSync['feature']?.state).toBe('synced')
-    expect(record.branchSync['side']?.state).toBe('diverged')
+    expect(record.branchSync['side']).toMatchObject({ state: 'diverged', lastErrorCode: 'WIKI_REMOTE_DIVERGED', commitsAhead: 1 })
+    expect(record.branchSync['side']?.lastError).toContain('automatic merge, rebase, and force-push are disabled')
     expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(mainTwo.changeSetId)
     expect(side.createdBranch).toBe(true)
   })
