@@ -13,7 +13,7 @@ import { messageOf } from './api.ts'
 import { subscribeChanged } from './events.ts'
 import {
   GRAPH_HEIGHT, GRAPH_WIDTH, computeForceLayout, folderViewLinks, localSubgraph, realViewLinks,
-  type GraphLayout, type ViewLink,
+  placeLabels, type GraphLayout, type ViewLink,
 } from './graph-layout.ts'
 
 export interface WikiGraphProps {
@@ -240,10 +240,37 @@ export function WikiGraphView(props: WikiGraphProps): ReactNode {
   const viewWidth = layout.width / viewport.zoom
   const viewHeight = layout.height / viewport.zoom
   const viewBox = `${String((layout.width - viewWidth) / 2 + viewport.x)} ${String((layout.height - viewHeight) / 2 + viewport.y)} ${String(viewWidth)} ${String(viewHeight)}`
-  const labelAll = viewport.zoom >= 1.7 || visibleNodes.length <= 24
-  const localDegree = (id: string): number => neighborIds.get(id)?.size ?? 0
-  const showLabel = (node: GraphNode): boolean => node.pageId === selectedPageId || node.pageId === activeId || normalizedSearch !== '' || labelAll || (localMode ? localDegree(node.pageId) >= 3 : node.degree >= 3)
-  const shortTitle = (title: string): string => title.length > 18 ? `${title.slice(0, 17)}…` : title
+  const shortTitle = (title: string): string => title.length > 22 ? `${title.slice(0, 21)}…` : title
+  const labelItems = useMemo(() => {
+    const scaleFactor = Math.sqrt(viewport.zoom)
+    // Budget grows with zoom so overview stays clean and zoom-in reveals names.
+    const budget = visibleNodes.length <= 22 ? visibleNodes.length : Math.min(visibleNodes.length, Math.round(14 * Math.pow(viewport.zoom, 1.5)))
+    const candidates: { id: string; text: string; x: number; y: number; priority: number }[] = []
+    const sortedByDegree = [...visibleNodes].sort((a, b) => b.degree - a.degree || a.title.localeCompare(b.title))
+    for (const node of visibleNodes) {
+      const point = layout.points[node.pageId]
+      if (!point) continue
+      const isSelected = node.pageId === selectedPageId
+      const isActive = node.pageId === activeId
+      const isNeighborOfActive = activeNeighbors?.has(node.pageId) === true
+      const isSearchHit = normalizedSearch !== ''
+      let priority = 0
+      if (isSelected) priority = 1000
+      else if (isActive) priority = 950
+      else if (isSearchHit) priority = 900
+      else if (isNeighborOfActive) priority = 700
+      else if (node.kind === 'index') priority = 600
+      else {
+        const rank = sortedByDegree.findIndex(n => n.pageId === node.pageId)
+        if (rank >= budget) continue
+        priority = 400 - rank
+      }
+      const full = isSelected ? (node.title.length > 28 ? node.title.slice(0, 27) + '…' : node.title) : shortTitle(node.title)
+      const y = isSelected ? point.y - point.radius - 10 : point.y + point.radius + 16
+      candidates.push({ id: node.pageId, text: full, x: point.x, y, priority })
+    }
+    return placeLabels(candidates, scaleFactor)
+  }, [visibleNodes, layout.points, selectedPageId, activeId, activeNeighbors, normalizedSearch, viewport.zoom])
   const nodeAlpha = (node: GraphNode): number => activeNeighbors === undefined ? 1 : activeNeighbors.has(node.pageId) ? 1 : 0.16
   const edgeAlpha = (link: ViewLink): number => {
     if (activeId !== undefined) return link.source === activeId || link.target === activeId ? (link.aux ? 0.7 : 0.95) : (link.aux ? 0.04 : 0.1)
@@ -362,9 +389,7 @@ export function WikiGraphView(props: WikiGraphProps): ReactNode {
                       if (point === undefined) return null
                       const kkey = kindKeyOf(node)
                       const color = colorByKind[kkey] ?? '#98a2b3'
-                      const label = showLabel(node)
                       const isSelected = node.pageId === selectedPageId
-                      const labelText = activeId !== undefined && (activeId === node.pageId || activeNeighbors?.has(node.pageId) === true) ? node.title : node.title
                       return (
                         <g key={node.pageId} className="vicissitude-plume-graph-node" data-graph-node={node.pageId} role="button" tabIndex={0}
                           aria-label={filled(t('graphNodeAria'), { title: node.title, kind: kindLabel(kkey, t), degree: node.degree })}
@@ -374,10 +399,14 @@ export function WikiGraphView(props: WikiGraphProps): ReactNode {
                           onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpenPage(node.pageId) } }}>
                           <title>{node.title}</title>
                           <circle r={point.radius} fill={color} stroke={isSelected ? 'var(--dsw-alias-state-business-primary)' : 'var(--dsw-alias-bg-module-platform)'} strokeWidth={isSelected ? 2.5 : 1.2} />
-                          {label ? <text textAnchor="middle" y={isSelected ? -(point.radius + 8) : point.radius + 12} fontSize={isSelected ? 12 : 11} fontWeight={isSelected ? 600 : 400} fill="var(--dsw-alias-label-primary)" pointerEvents="none" style={{ paintOrder: 'stroke', stroke: 'var(--dsw-alias-bg-module-platform)', strokeWidth: 3.5, strokeLinejoin: 'round' }}>{isSelected ? node.title.length > 28 ? node.title.slice(0, 27) + '…' : node.title : shortTitle(labelText)}</text> : null}
                         </g>
                       )
                     })}
+                  </g>
+                  <g className="vicissitude-plume-graph-labels" pointerEvents="none">
+                    {labelItems.map(item => (
+                      <text key={'label-' + item.id} x={layout.points[item.id]!.x} textAnchor="middle" y={item.y} fontSize={item.fontSize} fontWeight={item.id === selectedPageId ? 600 : 400} fill="var(--dsw-alias-label-primary)" style={{ paintOrder: 'stroke', stroke: 'var(--dsw-alias-bg-module-platform)', strokeWidth: 3.5, strokeLinejoin: 'round' }}>{item.text}</text>
+                    ))}
                   </g>
                 </svg>
               )}

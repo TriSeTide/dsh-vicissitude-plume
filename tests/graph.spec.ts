@@ -3,7 +3,7 @@ import { describe, expect, it, onTestFinished } from 'vitest'
 import { createHarness } from './helpers.ts'
 import { executeWikiCommit } from '../src/wiki/commit.ts'
 import { GraphService } from '../src/wiki/graph.ts'
-import { folderOfPath, folderViewLinks, localSubgraph, computeForceLayout, nodeRadius, realViewLinks } from '../src/client/graph-layout.ts'
+import { folderOfPath, folderViewLinks, localSubgraph, computeForceLayout, nodeRadius, placeLabels, realViewLinks } from '../src/client/graph-layout.ts'
 
 async function graphHarness() {
   const h = await createHarness()
@@ -127,5 +127,20 @@ describe('client graph layout helpers', () => {
     expect(nodeRadius(10)).toBeGreaterThan(nodeRadius(1))
     expect(nodeRadius(100000)).toBeLessThanOrEqual(25)
     expect(computeForceLayout([], [])).toEqual({ points: {}, width: first.width, height: first.height })
+  })
+
+  it('places non-overlapping labels with selected/search labels taking priority over hubs', () => {
+    const candidates = [
+      { id: 'low', text: '低优先级节点标签很长很长', x: 100, y: 100, priority: 10 },
+      { id: 'focus', text: '焦点节点', x: 102, y: 102, priority: 1000 },
+      { id: 'search', text: '搜索命中', x: 300, y: 300, priority: 900 },
+      { id: 'another', text: '另一标签', x: 101, y: 101, priority: 5 },
+    ]
+    const placed = placeLabels(candidates, 1)
+    const ids = placed.map(p => p.id)
+    expect(ids).toContain('focus')
+    expect(ids).toContain('search')
+    expect(ids).not.toContain('low')
+    expect(ids).not.toContain('another')
   })
 })

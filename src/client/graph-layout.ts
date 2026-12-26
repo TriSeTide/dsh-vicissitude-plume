@@ -277,3 +277,42 @@ export function computeForceLayout(nodes: readonly GraphNode[], links: readonly 
   }
   return { points, width: GRAPH_WIDTH, height: GRAPH_HEIGHT }
 }
+
+export interface LabelCandidate {
+  readonly id: string
+  readonly text: string
+  readonly x: number
+  readonly y: number
+  readonly priority: number
+}
+
+export interface PlacedLabel extends LabelCandidate {
+  readonly fontSize: number
+}
+
+/**
+ * Greedy non-overlapping label placement in graph coordinates. Candidates are
+ * sorted by priority first; overlapping bounding boxes are dropped so labels
+ * never collide with one another. Approximate width handles CJK vs ASCII.
+ */
+export function placeLabels(candidates: readonly LabelCandidate[], scaleFactor = 1): PlacedLabel[] {
+  const sorted = [...candidates].sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id))
+  const boxes: { x0: number; x1: number; y0: number; y1: number }[] = []
+  const placed: PlacedLabel[] = []
+  for (const item of sorted) {
+    const fontSize = 11 / Math.max(0.6, scaleFactor)
+    let width = 0
+    for (const ch of item.text) width += ch.charCodeAt(0) > 255 ? fontSize : fontSize * 0.6
+    const height = fontSize * 1.25
+    const y = item.y
+    const box = { x0: item.x - width / 2 - 2, x1: item.x + width / 2 + 2, y0: y - height - 2, y1: y + 2 }
+    let overlaps = false
+    for (const other of boxes) {
+      if (box.x0 < other.x1 && box.x1 > other.x0 && box.y0 < other.y1 && box.y1 > other.y0) { overlaps = true; break }
+    }
+    if (overlaps) continue
+    boxes.push(box)
+    placed.push({ ...item, fontSize })
+  }
+  return placed
+}
