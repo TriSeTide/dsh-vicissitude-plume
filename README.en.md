@@ -94,7 +94,7 @@ Pick a target DSH profile (`<profile>` below).
 **From npm:**
 
 ```sh
-dsh plugin --profile <profile> add @trisetide/vicissitude-plume@0.4.0
+dsh plugin --profile <profile> add @trisetide/vicissitude-plume@0.4.1
 ```
 
 **From GitHub:**

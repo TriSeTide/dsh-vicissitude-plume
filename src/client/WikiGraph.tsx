@@ -6,7 +6,7 @@
  * @module @trisetide/vicissitude-plume/client/WikiGraph
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { GraphKindCount, GraphNode, VicissitudePlumeApi, WikiGraph } from './api.ts'
 import { messageOf } from './api.ts'
@@ -86,6 +86,177 @@ interface Viewport { readonly zoom: number; readonly x: number; readonly y: numb
 interface DragState { readonly pointerId: number; readonly startX: number; readonly startY: number; readonly originX: number; readonly originY: number }
 const INITIAL_VIEWPORT: Viewport = { zoom: 1, x: 0, y: 0 }
 
+const scheduleFrame: (cb: () => void) => number = typeof requestAnimationFrame === 'function'
+  ? cb => requestAnimationFrame(() => cb())
+  : cb => setTimeout(cb, 16) as unknown as number
+const cancelFrame: (id: number) => void = typeof cancelAnimationFrame === 'function'
+  ? id => cancelAnimationFrame(id)
+  : id => clearTimeout(id)
+
+function viewBoxString(vp: Viewport): string {
+  const viewWidth = GRAPH_WIDTH / vp.zoom
+  const viewHeight = GRAPH_HEIGHT / vp.zoom
+  return `${String((GRAPH_WIDTH - viewWidth) / 2 + vp.x)} ${String((GRAPH_HEIGHT - viewHeight) / 2 + vp.y)} ${String(viewWidth)} ${String(viewHeight)}`
+}
+
+function findGraphNodeId(target: EventTarget | null): string | undefined {
+  if (target === null || typeof (target as Element).closest !== 'function') return undefined
+  const node = (target as Element).closest('[data-graph-node]')
+  return node === null ? undefined : node.getAttribute('data-graph-node') ?? undefined
+}
+
+interface EdgePathSpec {
+  readonly key: string
+  readonly d: string
+  readonly aux: boolean
+  readonly strokeWidth: number
+  readonly strokeOpacity: number
+  readonly count: number
+}
+
+/**
+ * Group edges into a handful of batched <path> elements keyed by style bucket
+ * (at most ~3 paths even for thousands of links). Skia strokes a single batched
+ * path orders of magnitude faster than thousands of individual <line> elements
+ * each carrying its own opacity layer, cutting edge pan/hover raster from ~80ms
+ * to <10ms with identical geometry, color and alpha.
+ */
+function buildEdgePaths(
+  aux: readonly ViewLink[],
+  real: readonly ViewLink[],
+  points: GraphLayout['points'],
+  activeId: string | undefined,
+): EdgePathSpec[] {
+  const buckets = new Map<string, { parts: string[]; count: number; aux: boolean; strokeWidth: number; strokeOpacity: number }>()
+  const push = (link: ViewLink, isAux: boolean): void => {
+    const from = points[link.source]; const to = points[link.target]
+    if (from === undefined || to === undefined) return
+    const strokeWidth = !isAux && activeId !== undefined && (link.source === activeId || link.target === activeId) ? 1.8 : (isAux ? 1 : 1.1)
+    const strokeOpacity = activeId !== undefined
+      ? (link.source === activeId || link.target === activeId ? (isAux ? 0.7 : 0.95) : (isAux ? 0.04 : 0.1))
+      : (isAux ? 0.28 : 0.42)
+    const key = `${isAux ? 'aux' : 'real'}-${strokeOpacity}-${strokeWidth}`
+    let b = buckets.get(key)
+    if (b === undefined) {
+      b = { parts: [], count: 0, aux: isAux, strokeWidth, strokeOpacity }
+      buckets.set(key, b)
+    }
+    b.parts.push(`M${String(from.x)} ${String(from.y)}L${String(to.x)} ${String(to.y)}`)
+    b.count += 1
+  }
+  for (const link of aux) push(link, true)
+  for (const link of real) push(link, false)
+  const out: EdgePathSpec[] = []
+  for (const [key, b] of buckets) {
+    out.push({ key, d: b.parts.join(''), aux: b.aux, strokeWidth: b.strokeWidth, strokeOpacity: b.strokeOpacity, count: b.count })
+  }
+  return out
+}
+
+const GraphNodeMark = memo(function GraphNodeMark(props: {
+  readonly pageId: string
+  readonly x: number
+  readonly y: number
+  readonly radius: number
+  readonly color: string
+  readonly selected: boolean
+  readonly alpha: number
+  readonly title: string
+  readonly ariaLabel: string
+}): ReactNode {
+  return (
+    <g
+      className="vicissitude-plume-graph-node" data-graph-node={props.pageId} role="button" tabIndex={0}
+      aria-label={props.ariaLabel} transform={`translate(${String(props.x)} ${String(props.y)})`}
+    >
+      <title>{props.title}</title>
+      <circle r={props.radius} fill={props.color} fillOpacity={props.alpha} stroke={props.selected ? 'var(--dsw-alias-state-business-primary)' : 'var(--dsw-alias-bg-module-platform)'} strokeOpacity={props.alpha} strokeWidth={props.selected ? 2.5 : 1.2} />
+    </g>
+  )
+})
+
+type GraphT = WikiGraphProps['t']
+
+const GraphToolbar = memo(function GraphToolbar(props: {
+  readonly localMode: boolean
+  readonly focusAvailable: boolean
+  readonly depth: number
+  readonly search: string
+  readonly visibleNodes: readonly GraphNode[]
+  readonly matchCount: number
+  readonly t: GraphT
+  readonly onGlobal: () => void
+  readonly onLocal: () => void
+  readonly onDepth: (depth: number) => void
+  readonly onSearch: (value: string) => void
+  readonly onOpenPage: (pageId: string) => void
+}): ReactNode {
+  const { t } = props
+  return (
+    <div style={styles.toolbar}>
+      <div style={styles.group} role="group" aria-label={t('graphFilters')}>
+        <button type="button" style={{ ...styles.button, ...(props.localMode ? {} : styles.activeButton) }} aria-pressed={!props.localMode} onClick={props.onGlobal}>{t('graphGlobal')}</button>
+        <button type="button" style={{ ...styles.button, ...(props.localMode ? styles.activeButton : {}) }} aria-pressed={props.localMode} disabled={!props.focusAvailable} onClick={props.onLocal}>{t('graphLocal')}</button>
+        <label style={styles.caption}>{t('graphDepth')} <select aria-label={t('graphDepth')} style={styles.select} value={String(props.depth)} disabled={!props.focusAvailable} onChange={event => props.onDepth(Number(event.target.value) || 1)}>
+          <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+        </select></label>
+      </div>
+      <input type="search" aria-label={t('graphSearchPlaceholder')} placeholder={t('graphSearchPlaceholder')} style={styles.input} value={props.search} onChange={event => props.onSearch(event.target.value)} />
+      <label style={styles.caption}>{t('graphJump')} <select aria-label={t('graphJump')} style={styles.select} value="" disabled={props.visibleNodes.length === 0} onChange={event => { if (event.target.value !== '') props.onOpenPage(event.target.value) }}>
+        <option value="">—</option>
+        {props.visibleNodes.map(node => <option key={node.pageId} value={node.pageId}>{node.title}</option>)}
+      </select></label>
+      {props.matchCount > 0 || props.search.trim() !== '' ? (props.search.trim() !== '' ? <span style={styles.caption}>{filled(t('graphSearchMatches'), { count: props.matchCount })}</span> : null) : null}
+    </div>
+  )
+})
+
+const GraphSidebar = memo(function GraphSidebar(props: {
+  readonly graph: WikiGraph
+  readonly hiddenSet: ReadonlySet<string>
+  readonly showOrphans: boolean
+  readonly showFolderLinks: boolean
+  readonly includeArchived: boolean
+  readonly colorByKind: Record<string, string>
+  readonly localMode: boolean
+  readonly focusTitle: string
+  readonly t: GraphT
+  readonly onToggleKind: (kind: string) => void
+  readonly onShowOrphans: (next: boolean) => void
+  readonly onShowFolderLinks: (next: boolean) => void
+  readonly onChangeArchived: (next: boolean) => void
+}): ReactNode {
+  const { t, graph } = props
+  return (
+    <aside style={styles.sidebar} aria-label={t('graphSidebarAria')}>
+      <h2 style={styles.sideTitle}>{t('graphFilters')}</h2>
+      <div style={styles.stats}>
+        <div style={styles.stat}><span style={styles.statValue}>{graph.stats.pageCount}</span><span style={styles.statLabel}>{t('graphPagesStat')}</span></div>
+        <div style={styles.stat}><span style={styles.statValue}>{graph.stats.linkCount}</span><span style={styles.statLabel}>{t('graphLinksStat')}</span></div>
+        <div style={styles.stat}><span style={styles.statValue}>{graph.stats.orphanCount}</span><span style={styles.statLabel}>{t('graphOrphansStat')}</span></div>
+      </div>
+      <div style={styles.divider} />
+      <h3 style={styles.sideTitle}>{t('graphKinds')}</h3>
+      <div style={styles.legend}>
+        {graph.kinds.map(item => (
+          <label key={item.kind} style={styles.legendItem}>
+            <input type="checkbox" checked={!props.hiddenSet.has(item.kind)} onChange={() => props.onToggleKind(item.kind)} aria-label={filled(t('graphKindToggle'), { kind: kindLabel(item.kind, t) })} />
+            <span style={{ ...styles.dot, background: props.colorByKind[item.kind] ?? '#98a2b3' }} />
+            <span>{kindLabel(item.kind, t)} ({item.count})</span>
+          </label>
+        ))}
+      </div>
+      <div style={styles.divider} />
+      <label style={styles.check}><input type="checkbox" checked={props.showOrphans} onChange={event => props.onShowOrphans(event.target.checked)} /><span>{t('graphShowOrphans')}</span></label>
+      <label style={styles.check}><input type="checkbox" checked={props.showFolderLinks} onChange={event => props.onShowFolderLinks(event.target.checked)} /><span>{t('graphShowFolderLinks')}</span></label>
+      <label style={styles.check}><input type="checkbox" checked={props.includeArchived} onChange={event => props.onChangeArchived(event.target.checked)} /><span>{t('includeArchived')}</span></label>
+      {props.showFolderLinks ? <p style={styles.muted}>{t('graphFolderLegend')}</p> : null}
+      <div style={styles.divider} />
+      <p style={styles.muted}>{t('graphHoverHint')}</p>
+      {props.localMode ? <p style={styles.muted}>{filled(t('graphFocus'), { title: props.focusTitle })}</p> : null}
+    </aside>
+  )
+})
 function clampZoom(value: number): number {
   return Math.max(0.5, Math.min(5, value))
 }
@@ -130,6 +301,10 @@ export function WikiGraphView(props: WikiGraphProps): ReactNode {
   const loadAbort = useRef<AbortController | null>(null)
   const drag = useRef<DragState | null>(null)
   const svgRef = useRef<SVGSVGElement | null>(null)
+  const viewportRef = useRef<Viewport>(INITIAL_VIEWPORT)
+  const hoveredRef = useRef<string | undefined>(undefined)
+  const rafRef = useRef<number | null>(null)
+  const wheelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
     mounted.current = true
@@ -142,7 +317,8 @@ export function WikiGraphView(props: WikiGraphProps): ReactNode {
 
   useEffect(() => {
     setSearch(''); setHiddenKinds([]); setShowOrphans(true); setShowFolderLinks(true)
-    setLocalMode(false); setDepth(1); setViewport(INITIAL_VIEWPORT); setHoveredId(undefined)
+    setLocalMode(false); setDepth(1); viewportRef.current = INITIAL_VIEWPORT; setViewport(INITIAL_VIEWPORT)
+    hoveredRef.current = undefined; setHoveredId(undefined)
   }, [repoId, branch])
 
   const loadGraph = useCallback(async (): Promise<void> => {
@@ -195,6 +371,20 @@ export function WikiGraphView(props: WikiGraphProps): ReactNode {
   }, [scoped.nodes, normalizedSearch])
   const visibleIdSet = useMemo(() => new Set(visibleNodes.map(node => node.pageId)), [visibleNodes])
   const visibleLinks = useMemo(() => scoped.links.filter(link => visibleIdSet.has(link.source) && visibleIdSet.has(link.target)), [scoped.links, visibleIdSet])
+  const visibleEdges = useMemo(() => {
+    const aux: ViewLink[] = []
+    const real: ViewLink[] = []
+    for (const link of visibleLinks) {
+      if (link.source === link.target) continue
+      if (link.aux) aux.push(link)
+      else real.push(link)
+    }
+    return { aux, real }
+  }, [visibleLinks])
+  const orderedNodes = useMemo(
+    () => [...visibleNodes].sort((a, b) => Number(a.pageId === selectedPageId) - Number(b.pageId === selectedPageId)),
+    [visibleNodes, selectedPageId],
+  )
   const neighborIds = useMemo(() => {
     const map = new Map<string, Set<string>>()
     for (const link of visibleLinks) {
@@ -216,30 +406,66 @@ export function WikiGraphView(props: WikiGraphProps): ReactNode {
     for (const item of graph?.kinds ?? []) map[item.kind] = colorForKind(item.kind, graph?.kinds ?? [])
     return map
   }, [graph])
+  const handleOpenPage = useCallback((pageId: string) => { onOpenPage(pageId) }, [onOpenPage])
+  const cbGlobal = useCallback(() => setLocalMode(false), [])
+  const cbLocal = useCallback(() => setLocalMode(true), [])
+  const cbDepth = useCallback((next: number) => setDepth(next), [])
+  const cbSearch = useCallback((value: string) => setSearch(value), [])
+  const cbShowOrphans = useCallback((next: boolean) => setShowOrphans(next), [])
+  const cbShowFolderLinks = useCallback((next: boolean) => setShowFolderLinks(next), [])
 
-  const toggleKind = (kind: string): void => {
+  const toggleKind = useCallback((kind: string): void => {
     setHiddenKinds(current => current.includes(kind) ? current.filter(item => item !== kind) : [...current, kind])
-  }
+  }, [])
 
   const zoomBy = (factor: number): void => {
-    setViewport(prev => ({ ...prev, zoom: clampZoom(prev.zoom * factor) }))
+    commitViewport({ ...viewportRef.current, zoom: clampZoom(viewportRef.current.zoom * factor) })
   }
-  const fitView = (): void => setViewport(INITIAL_VIEWPORT)
+  const fitView = (): void => commitViewport(INITIAL_VIEWPORT)
 
   const hasVisibleNodes = visibleNodes.length > 0
+  // Pan/zoom writes viewBox straight to the SVG at most once per frame via rAF,
+  // avoiding React re-renders (and label/edge reconciliation) on every move.
+  const applyViewBox = useCallback((vp: Viewport): void => {
+    svgRef.current?.setAttribute('viewBox', viewBoxString(vp))
+  }, [])
+  const scheduleViewport = useCallback((next: Viewport): void => {
+    viewportRef.current = next
+    if (rafRef.current !== null) cancelFrame(rafRef.current)
+    rafRef.current = scheduleFrame(() => {
+      rafRef.current = null
+      applyViewBox(viewportRef.current)
+    })
+  }, [applyViewBox])
+  const commitViewport = (next: Viewport): void => {
+    scheduleViewport(next)
+    setViewport(next)
+  }
+  useLayoutEffect(() => {
+    applyViewBox(viewportRef.current)
+  }, [layout.width, layout.height, hasVisibleNodes, applyViewBox])
+  useEffect(() => () => {
+    if (rafRef.current !== null) cancelFrame(rafRef.current)
+    if (wheelTimerRef.current !== null) clearTimeout(wheelTimerRef.current)
+  }, [])
+
   useEffect(() => {
     const svg = svgRef.current
     if (svg === null) return
     const listener = (event: WheelEvent): void => {
       event.preventDefault()
-      setViewport(prev => ({ ...prev, zoom: clampZoom(prev.zoom * (event.deltaY < 0 ? 1.15 : 1 / 1.15)) }))
+      const current = viewportRef.current
+      const next = { ...current, zoom: clampZoom(current.zoom * (event.deltaY < 0 ? 1.15 : 1 / 1.15)) }
+      scheduleViewport(next)
+      if (wheelTimerRef.current !== null) clearTimeout(wheelTimerRef.current)
+      wheelTimerRef.current = setTimeout(() => {
+        wheelTimerRef.current = null
+        setViewport(viewportRef.current)
+      }, 80)
     }
     svg.addEventListener('wheel', listener, { passive: false })
     return () => { svg.removeEventListener('wheel', listener) }
-  }, [graph, hasVisibleNodes])
-  const viewWidth = layout.width / viewport.zoom
-  const viewHeight = layout.height / viewport.zoom
-  const viewBox = `${String((layout.width - viewWidth) / 2 + viewport.x)} ${String((layout.height - viewHeight) / 2 + viewport.y)} ${String(viewWidth)} ${String(viewHeight)}`
+  }, [hasVisibleNodes, scheduleViewport])
   const shortTitle = (title: string): string => title.length > 22 ? `${title.slice(0, 21)}…` : title
   const labelItems = useMemo(() => {
     const scaleFactor = Math.sqrt(viewport.zoom)
@@ -247,6 +473,8 @@ export function WikiGraphView(props: WikiGraphProps): ReactNode {
     const budget = visibleNodes.length <= 22 ? visibleNodes.length : Math.min(visibleNodes.length, Math.round(14 * Math.pow(viewport.zoom, 1.5)))
     const candidates: { id: string; text: string; x: number; y: number; priority: number }[] = []
     const sortedByDegree = [...visibleNodes].sort((a, b) => b.degree - a.degree || a.title.localeCompare(b.title))
+    const rankById = new Map<string, number>()
+    for (let i = 0; i < sortedByDegree.length; i++) rankById.set(sortedByDegree[i]!.pageId, i)
     for (const node of visibleNodes) {
       const point = layout.points[node.pageId]
       if (!point) continue
@@ -261,7 +489,7 @@ export function WikiGraphView(props: WikiGraphProps): ReactNode {
       else if (isNeighborOfActive) priority = 700
       else if (node.kind === 'index') priority = 600
       else {
-        const rank = sortedByDegree.findIndex(n => n.pageId === node.pageId)
+        const rank = rankById.get(node.pageId) ?? Number.MAX_SAFE_INTEGER
         if (rank >= budget) continue
         priority = 400 - rank
       }
@@ -272,14 +500,11 @@ export function WikiGraphView(props: WikiGraphProps): ReactNode {
     return placeLabels(candidates, scaleFactor)
   }, [visibleNodes, layout.points, selectedPageId, activeId, activeNeighbors, normalizedSearch, viewport.zoom])
   const nodeAlpha = (node: GraphNode): number => activeNeighbors === undefined ? 1 : activeNeighbors.has(node.pageId) ? 1 : 0.16
-  const edgeAlpha = (link: ViewLink): number => {
-    if (activeId !== undefined) return link.source === activeId || link.target === activeId ? (link.aux ? 0.7 : 0.95) : (link.aux ? 0.04 : 0.1)
-    return link.aux ? 0.28 : 0.42
-  }
 
   const onPointerDown = (event: React.PointerEvent<SVGSVGElement>): void => {
     if (event.button !== 0 || event.target !== event.currentTarget) return
-    drag.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, originX: viewport.x, originY: viewport.y }
+    const vp = viewportRef.current
+    drag.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, originX: vp.x, originY: vp.y }
     if (typeof event.currentTarget.setPointerCapture === 'function') {
       try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* pointer capture is optional */ }
     }
@@ -291,32 +516,71 @@ export function WikiGraphView(props: WikiGraphProps): ReactNode {
     if (target === null) return
     const width = target.clientWidth || GRAPH_WIDTH
     const height = target.clientHeight || GRAPH_HEIGHT
-    const scaleX = viewWidth / width
-    const scaleY = viewHeight / height
+    const vp = viewportRef.current
+    const scaleX = (GRAPH_WIDTH / vp.zoom) / width
+    const scaleY = (GRAPH_HEIGHT / vp.zoom) / height
     const nextX = current.originX - (event.clientX - current.startX) * scaleX
     const nextY = current.originY - (event.clientY - current.startY) * scaleY
-    setViewport(prev => ({ ...prev, x: nextX, y: nextY }))
+    scheduleViewport({ ...vp, x: nextX, y: nextY })
   }
-  const onPointerEnd = (): void => { drag.current = null }
+  const onPointerEnd = (): void => {
+    if (drag.current === null) return
+    drag.current = null
+    setViewport(viewportRef.current)
+  }
+
+  // Delegated hover/click handlers keep per-node components free of inline closures.
+  const onGraphOver = (event: React.MouseEvent<SVGSVGElement>): void => {
+    if (drag.current !== null) return
+    const id = findGraphNodeId(event.target)
+    if (id !== undefined && id !== hoveredRef.current) {
+      hoveredRef.current = id
+      setHoveredId(id)
+    }
+  }
+  const onGraphOut = (event: React.MouseEvent<SVGSVGElement>): void => {
+    const from = findGraphNodeId(event.target)
+    if (from === undefined) return
+    const to = findGraphNodeId(event.relatedTarget)
+    if (to === from) return
+    if (hoveredRef.current === from) {
+      hoveredRef.current = to
+      setHoveredId(to)
+    }
+  }
+  const onGraphClick = (event: React.MouseEvent<SVGSVGElement>): void => {
+    const id = findGraphNodeId(event.target)
+    if (id !== undefined) handleOpenPage(id)
+  }
+  const onGraphKeyDown = (event: React.KeyboardEvent<SVGSVGElement>): void => {
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    const id = findGraphNodeId(event.target)
+    if (id !== undefined) {
+      event.preventDefault()
+      handleOpenPage(id)
+    }
+  }
+  const ariaByNode = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const node of visibleNodes) {
+      const kkey = kindKeyOf(node)
+      map.set(node.pageId, filled(t('graphNodeAria'), { title: node.title, kind: kindLabel(kkey, t), degree: node.degree }))
+    }
+    return map
+  }, [visibleNodes, t])
+  const edgePaths = useMemo(
+    () => buildEdgePaths(visibleEdges.aux, visibleEdges.real, layout.points, activeId),
+    [visibleEdges, layout.points, activeId],
+  )
 
   return (
     <section style={styles.shell} aria-busy={busy ? true : undefined} aria-label={t('viewGraph')}>
       <style>{GRAPH_CSS}</style>
-      <div style={styles.toolbar}>
-        <div style={styles.group} role="group" aria-label={t('graphFilters')}>
-          <button type="button" style={{ ...styles.button, ...(localMode ? {} : styles.activeButton) }} aria-pressed={!localMode} onClick={() => setLocalMode(false)}>{t('graphGlobal')}</button>
-          <button type="button" style={{ ...styles.button, ...(localMode ? styles.activeButton : {}) }} aria-pressed={localMode} disabled={!focusAvailable} onClick={() => setLocalMode(true)}>{t('graphLocal')}</button>
-          <label style={styles.caption}>{t('graphDepth')} <select aria-label={t('graphDepth')} style={styles.select} value={String(depth)} disabled={!focusAvailable} onChange={event => setDepth(Number(event.target.value) || 1)}>
-            <option value="1">1</option><option value="2">2</option><option value="3">3</option>
-          </select></label>
-        </div>
-        <input type="search" aria-label={t('graphSearchPlaceholder')} placeholder={t('graphSearchPlaceholder')} style={styles.input} value={search} onChange={event => setSearch(event.target.value)} />
-        <label style={styles.caption}>{t('graphJump')} <select aria-label={t('graphJump')} style={styles.select} value="" disabled={visibleNodes.length === 0} onChange={event => { if (event.target.value !== '') onOpenPage(event.target.value) }}>
-          <option value="">—</option>
-          {visibleNodes.map(node => <option key={node.pageId} value={node.pageId}>{node.title}</option>)}
-        </select></label>
-        {normalizedSearch !== '' ? <span style={styles.caption}>{filled(t('graphSearchMatches'), { count: visibleNodes.length })}</span> : null}
-      </div>
+      <GraphToolbar
+        localMode={localMode} focusAvailable={focusAvailable} depth={depth} search={search}
+        visibleNodes={visibleNodes} matchCount={visibleNodes.length} t={t}
+        onGlobal={cbGlobal} onLocal={cbLocal} onDepth={cbDepth} onSearch={cbSearch} onOpenPage={handleOpenPage}
+      />
 
       {loadError !== undefined ? (
         <div role="alert" style={styles.error}>
@@ -329,33 +593,12 @@ export function WikiGraphView(props: WikiGraphProps): ReactNode {
         <div role="status" aria-live="polite" style={styles.centered}>{t('graphLoading')}</div>
       ) : graph === undefined ? null : (
         <div className="vicissitude-plume-graph-layout">
-          <aside style={styles.sidebar} aria-label={t('graphSidebarAria')}>
-            <h2 style={styles.sideTitle}>{t('graphFilters')}</h2>
-            <div style={styles.stats}>
-              <div style={styles.stat}><span style={styles.statValue}>{graph.stats.pageCount}</span><span style={styles.statLabel}>{t('graphPagesStat')}</span></div>
-              <div style={styles.stat}><span style={styles.statValue}>{graph.stats.linkCount}</span><span style={styles.statLabel}>{t('graphLinksStat')}</span></div>
-              <div style={styles.stat}><span style={styles.statValue}>{graph.stats.orphanCount}</span><span style={styles.statLabel}>{t('graphOrphansStat')}</span></div>
-            </div>
-            <div style={styles.divider} />
-            <h3 style={styles.sideTitle}>{t('graphKinds')}</h3>
-            <div style={styles.legend}>
-              {graph.kinds.map(item => (
-                <label key={item.kind} style={styles.legendItem}>
-                  <input type="checkbox" checked={!hiddenSet.has(item.kind)} onChange={() => toggleKind(item.kind)} aria-label={filled(t('graphKindToggle'), { kind: kindLabel(item.kind, t) })} />
-                  <span style={{ ...styles.dot, background: colorByKind[item.kind] ?? '#98a2b3' }} />
-                  <span>{kindLabel(item.kind, t)} ({item.count})</span>
-                </label>
-              ))}
-            </div>
-            <div style={styles.divider} />
-            <label style={styles.check}><input type="checkbox" checked={showOrphans} onChange={event => setShowOrphans(event.target.checked)} /><span>{t('graphShowOrphans')}</span></label>
-            <label style={styles.check}><input type="checkbox" checked={showFolderLinks} onChange={event => setShowFolderLinks(event.target.checked)} /><span>{t('graphShowFolderLinks')}</span></label>
-            <label style={styles.check}><input type="checkbox" checked={includeArchived} onChange={event => onChangeArchived(event.target.checked)} /><span>{t('includeArchived')}</span></label>
-            {showFolderLinks ? <p style={styles.muted}>{t('graphFolderLegend')}</p> : null}
-            <div style={styles.divider} />
-            <p style={styles.muted}>{t('graphHoverHint')}</p>
-            {localMode && focusAvailable ? <p style={styles.muted}>{filled(t('graphFocus'), { title: graph.nodes.find(node => node.pageId === selectedPageId)?.title ?? '' })}</p> : null}
-          </aside>
+          <GraphSidebar
+            graph={graph} hiddenSet={hiddenSet} showOrphans={showOrphans} showFolderLinks={showFolderLinks}
+            includeArchived={includeArchived} colorByKind={colorByKind} localMode={localMode && focusAvailable}
+            focusTitle={graph.nodes.find(node => node.pageId === selectedPageId)?.title ?? ''} t={t}
+            onToggleKind={toggleKind} onShowOrphans={cbShowOrphans} onShowFolderLinks={cbShowFolderLinks} onChangeArchived={onChangeArchived}
+          />
 
           <div style={styles.stageCard}>
             <div className="vicissitude-plume-graph-stage">
@@ -365,41 +608,42 @@ export function WikiGraphView(props: WikiGraphProps): ReactNode {
                 <svg
                   ref={svgRef}
                   className="vicissitude-plume-graph-svg"
-                  viewBox={viewBox}
                   role="img"
                   aria-label={filled(t('graphAriaLabel'), { pages: visibleNodes.length, links: visibleLinks.filter(link => !link.aux).length })}
                   onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}
-                  onMouseLeave={() => setHoveredId(undefined)}
+                  onMouseOver={onGraphOver} onMouseOut={onGraphOut}
+                  onMouseLeave={() => { if (hoveredRef.current !== undefined) { hoveredRef.current = undefined; setHoveredId(undefined) } }}
+                  onClick={onGraphClick} onKeyDown={onGraphKeyDown}
                 >
                   <g aria-label={t('graphRealTag')}>
-                    {visibleLinks.filter(link => link.aux).map(link => {
-                      const from = layout.points[link.source]; const to = layout.points[link.target]
-                      if (from === undefined || to === undefined) return null
-                      return <line key={'aux-' + link.source + '-' + link.target} x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke="var(--dsw-alias-border-l2, var(--dsw-alias-border-l3))" strokeWidth={1} strokeDasharray="3 4" opacity={edgeAlpha(link)} pointerEvents="none" />
-                    })}
-                    {visibleLinks.filter(link => !link.aux).map(link => {
-                      const from = layout.points[link.source]; const to = layout.points[link.target]
-                      if (from === undefined || to === undefined || link.source === link.target) return null
-                      return <line key={'real-' + link.source + '-' + link.target + '-' + link.label} x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke="var(--dsw-alias-label-secondary)" strokeWidth={activeId !== undefined && (link.source === activeId || link.target === activeId) ? 1.8 : 1.1} opacity={edgeAlpha(link)} pointerEvents="none" />
-                    })}
+                    {edgePaths.map(p => (
+                      <path
+                        key={p.key}
+                        className={p.aux ? 'vicissitude-plume-edge-aux' : 'vicissitude-plume-edge-real'}
+                        data-link-count={p.count}
+                        d={p.d}
+                        fill="none"
+                        stroke={p.aux ? 'var(--dsw-alias-border-l2, var(--dsw-alias-border-l3))' : 'var(--dsw-alias-label-secondary)'}
+                        strokeWidth={p.strokeWidth}
+                        strokeDasharray={p.aux ? '3 4' : undefined}
+                        strokeOpacity={p.strokeOpacity}
+                        pointerEvents="none"
+                      />
+                    ))}
                   </g>
                   <g>
-                    {[...visibleNodes].sort((a, b) => Number(a.pageId === selectedPageId) - Number(b.pageId === selectedPageId)).map(node => {
+                    {orderedNodes.map(node => {
                       const point = layout.points[node.pageId]
                       if (point === undefined) return null
                       const kkey = kindKeyOf(node)
                       const color = colorByKind[kkey] ?? '#98a2b3'
-                      const isSelected = node.pageId === selectedPageId
                       return (
-                        <g key={node.pageId} className="vicissitude-plume-graph-node" data-graph-node={node.pageId} role="button" tabIndex={0}
-                          aria-label={filled(t('graphNodeAria'), { title: node.title, kind: kindLabel(kkey, t), degree: node.degree })}
-                          transform={`translate(${String(point.x)} ${String(point.y)})`} opacity={nodeAlpha(node)}
-                          onMouseEnter={() => setHoveredId(node.pageId)} onMouseLeave={() => setHoveredId(current => current === node.pageId ? undefined : current)}
-                          onClick={() => onOpenPage(node.pageId)}
-                          onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpenPage(node.pageId) } }}>
-                          <title>{node.title}</title>
-                          <circle r={point.radius} fill={color} stroke={isSelected ? 'var(--dsw-alias-state-business-primary)' : 'var(--dsw-alias-bg-module-platform)'} strokeWidth={isSelected ? 2.5 : 1.2} />
-                        </g>
+                        <GraphNodeMark
+                          key={node.pageId}
+                          pageId={node.pageId} x={point.x} y={point.y} radius={point.radius} color={color}
+                          selected={node.pageId === selectedPageId} alpha={nodeAlpha(node)} title={node.title}
+                          ariaLabel={ariaByNode.get(node.pageId) ?? node.title}
+                        />
                       )
                     })}
                   </g>

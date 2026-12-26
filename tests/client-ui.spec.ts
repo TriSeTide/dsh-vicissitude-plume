@@ -6,6 +6,7 @@ import type { BrowseResult, CredentialLoginResult, CredentialView, HostSnapshot,
 import { VicissitudePlumeRemoteError } from '../src/client/api.ts'
 import { en, zh } from '../src/client/locales.ts'
 import { SettingsPage } from '../src/client/SettingsPage.tsx'
+import { WikiGraphView } from '../src/client/WikiGraph.tsx'
 import { DEFAULT_WIKI_MEMORY_PROMPT } from '../src/prompt.ts'
 import { RepoPicker } from '../src/client/RepoPicker.tsx'
 import { WikiBrowserPage } from '../src/client/WikiBrowserPage.tsx'
@@ -1560,8 +1561,8 @@ describe('Wiki browser knowledge graph view', () => {
     expect(container.querySelector('svg')?.getAttribute('aria-label')).toContain('3 个页面')
     expect(container.textContent).toContain('topic (2)')
     expect(container.textContent).toContain('note (1)')
-    expect(container.querySelectorAll('line[stroke-dasharray]').length).toBe(1)
-    expect(container.querySelectorAll('line:not([stroke-dasharray])').length).toBe(1)
+    expect(container.querySelectorAll('path.vicissitude-plume-edge-aux').length).toBe(1)
+    expect(container.querySelectorAll('path.vicissitude-plume-edge-real').length).toBe(1)
     expect(buttonsNamed(container, zh.graphLocal)[0]!.disabled).toBe(true)
     const svg = container.querySelector('svg.vicissitude-plume-graph-svg')!
     const beforeViewBox = svg.getAttribute('viewBox')
@@ -1606,13 +1607,13 @@ describe('Wiki browser knowledge graph view', () => {
     expect(container.querySelector('[data-graph-node="' + pageThree.pageId + '"]')).toBeNull()
     await click(orphanBox)
     await waitFor(() => container.querySelectorAll('[data-graph-node]').length === 3)
-    expect(container.querySelectorAll('line[stroke-dasharray]').length).toBe(1)
+    expect(container.querySelectorAll('path.vicissitude-plume-edge-aux').length).toBe(1)
     const folderBox = fieldInput(container, zh.graphShowFolderLinks)
     await click(folderBox)
-    await waitFor(() => container.querySelectorAll('line[stroke-dasharray]').length === 0)
-    expect(container.querySelectorAll('line').length).toBe(1)
+    await waitFor(() => container.querySelectorAll('path.vicissitude-plume-edge-aux').length === 0)
+    expect(container.querySelectorAll('path').length).toBe(1)
     await click(folderBox)
-    await waitFor(() => container.querySelectorAll('line[stroke-dasharray]').length === 1)
+    await waitFor(() => container.querySelectorAll('path.vicissitude-plume-edge-aux').length === 1)
     const zoomIn = container.querySelector<HTMLButtonElement>('button[aria-label="' + zh.graphZoomIn + '"]')!
     await click(zoomIn)
     await waitFor(() => container.textContent?.includes('125%') ?? false)
@@ -1673,5 +1674,30 @@ describe('Wiki browser knowledge graph view', () => {
     await click(retry)
     await waitFor(() => container.querySelectorAll('[data-graph-node]').length === 3)
     expect(container.querySelector('[role="alert"]')).toBeNull()
+  })
+  it('updates viewBox during pan without re-rendering the graph tree', async () => {
+    const api = stubApi({ graph: async () => graphOf(false) })
+    const baseT = tOf(zh)
+    let sectionRenderCalls = 0
+    const countingT = ((key: string) => {
+      if (key === 'viewGraph') sectionRenderCalls += 1
+      return baseT(key as never)
+    }) as typeof baseT
+    const container = await mount(createElement(WikiGraphView, { api, t: countingT, repoId: 'repo_1', branch: 'main', includeArchived: false, selectedPageId: pageOne.pageId, onOpenPage: () => {}, onChangeArchived: () => {} } as never))
+    await waitFor(() => container.querySelectorAll('[data-graph-node]').length === 3)
+    const svg = container.querySelector<SVGSVGElement>('svg.vicissitude-plume-graph-svg')!
+    const before = svg.getAttribute('viewBox')
+    const callsBefore = sectionRenderCalls
+    await act(async () => {
+      svg.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 200, clientY: 200 }))
+      for (let i = 1; i <= 20; i++) svg.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: 200 + i * 5, clientY: 200 + i * 3 }))
+      await new Promise(resolve => setTimeout(resolve, 60))
+    })
+    expect(sectionRenderCalls - callsBefore).toBe(0)
+    expect(svg.getAttribute('viewBox')).not.toBe(before)
+    expect(container.querySelectorAll('[data-graph-node]').length).toBe(3)
+    await act(async () => {
+      svg.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: 300, clientY: 260 }))
+    })
   })
 })

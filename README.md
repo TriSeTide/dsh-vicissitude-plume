@@ -94,7 +94,7 @@
 **从 npm 安装：**
 
 ```sh
-dsh plugin --profile <profile> add @trisetide/vicissitude-plume@0.4.0
+dsh plugin --profile <profile> add @trisetide/vicissitude-plume@0.4.1
 ```
 
 **从 GitHub 安装：**
