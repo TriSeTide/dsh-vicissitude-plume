@@ -22,6 +22,7 @@ import { WikiPromptInjector } from './session/prompt-injection.ts'
 import { validateRepositoryPrompt } from './prompt.ts'
 import { SearchService, type SearchInput, type SearchResponse } from './wiki/search.ts'
 import { WikiService, type HistoryInput, type ReadInput } from './wiki/service.ts'
+import { GraphService, type GraphInput, type WikiGraph } from './wiki/graph.ts'
 import { executeWikiCommit, type WikiCommitInput, type WikiCommitResult } from './wiki/commit.ts'
 import { defineWikiTools } from './tools.ts'
 import { reconcileBeforeWrite } from './repo/reconcile.ts'
@@ -71,6 +72,7 @@ export class VicissitudePlumeService extends TypertRemoteService {
   readonly manager: RepoManager
   readonly search: SearchService
   readonly wiki: WikiService
+  readonly graph: GraphService
   readonly locator: SessionLocator
   readonly bindings: SessionBindings
   readonly gate: ToolGate
@@ -92,6 +94,7 @@ export class VicissitudePlumeService extends TypertRemoteService {
     })
     this.search = new SearchService(this.manager)
     this.wiki = new WikiService(this.manager, this.search)
+    this.graph = new GraphService(this.manager)
     this.locator = new SessionLocator(ctx)
     this.bindings = new SessionBindings(this.store, this.locator)
     this.gate = new ToolGate(ctx, this.bindings)
@@ -541,6 +544,16 @@ export class VicissitudePlumeService extends TypertRemoteService {
   @Remote('browserLint')
   async browserLint(input: { repoId: string; branch?: string }): Promise<unknown> {
     try { return await this.wiki.lint(nonEmptyString(input.repoId, 'repoId'), input.branch, this.lifetime.signal) } catch (error: unknown) { fail(error) }
+  }
+
+  @Remote('browserGraph')
+  async browserGraph(input: { repoId: string } & GraphInput): Promise<WikiGraph> {
+    try {
+      return await this.graph.graph(nonEmptyString(input.repoId, 'repoId'), {
+        ...(input.branch === undefined ? {} : { branch: input.branch }),
+        ...(input.includeArchived === undefined ? {} : { includeArchived: input.includeArchived }),
+      }, this.lifetime.signal)
+    } catch (error: unknown) { fail(error) }
   }
 
   // ── Model tool backends ───────────────────────────────────────────────

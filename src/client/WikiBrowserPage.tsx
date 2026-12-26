@@ -13,6 +13,7 @@ import type {
 } from './api.ts'
 import { messageOf, REPO_STATUS_KEYS } from './api.ts'
 import { notifyChanged, subscribeChanged } from './events.ts'
+import { WikiGraphView } from './WikiGraph.tsx'
 
 export interface WikiBrowserInjected { readonly api: VicissitudePlumeApi }
 export type WikiBrowserProps = PropsRuntime<'main'> & PropsLocale<'vicissitudePlume'> & InjectFace<WikiBrowserInjected>
@@ -40,6 +41,9 @@ const styles: Record<string, CSSProperties> = {
   headingText: { flex: '1 1 360px', minWidth: 0 },
   title: { margin: 0, fontSize: '22px', lineHeight: '30px', fontWeight: 600 },
   subtitle: { margin: '4px 0 0', maxWidth: '90ch', fontSize: '13px', lineHeight: '20px', color: 'var(--dsw-alias-label-secondary)' },
+  viewTabs: { display: 'inline-flex', gap: '2px', marginTop: '10px', padding: '2px', border: '0.5px solid var(--dsw-alias-border-l3)', borderRadius: 'var(--dsw-radius-sm)', background: 'var(--dsw-alias-bg-module-platform)' },
+  viewTab: { padding: '4px 12px', fontSize: '12px', lineHeight: '18px', cursor: 'pointer', color: 'var(--dsw-alias-label-secondary)', background: 'transparent', border: 'none', borderRadius: 'var(--dsw-radius-sm)' },
+  viewTabActive: { background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-primary)', fontWeight: 600 },
   repoSelectLabel: { display: 'flex', flexDirection: 'column', gap: '4px', flex: '0 1 260px', minWidth: '200px', fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' },
   repoSelectCaption: { lineHeight: '18px' },
   select: { boxSizing: 'border-box', width: '100%', height: '32px', padding: '0 8px', fontSize: '13px', color: 'var(--dsw-alias-label-primary)', background: 'var(--dsw-alias-bg-module-platform)', border: '0.5px solid var(--dsw-alias-border-l3)', borderRadius: 'var(--dsw-radius-sm)' },
@@ -151,6 +155,7 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
   const [lintBusy, setLintBusy] = useState(false)
   const [pullBusy, setPullBusy] = useState(false)
   const [pullNotice, setPullNotice] = useState<string>()
+  const [viewMode, setViewMode] = useState<'page' | 'graph'>('page')
   const [failure, setFailure] = useState<UiFailure>()
   const mounted = useRef(true)
   const listAbort = useRef<AbortController | null>(null)
@@ -548,6 +553,12 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
             <div style={styles.headingText}>
               <h1 style={styles.title}>{t('browserTitle')}</h1>
               <p style={styles.subtitle}>{t('browserSubtitle')}</p>
+              {repoId === '' ? null : (
+                <div role="group" aria-label={`${t('viewPages')} / ${t('viewGraph')}`} style={styles.viewTabs}>
+                  <button type="button" aria-pressed={viewMode === 'page'} style={viewMode === 'page' ? { ...styles.viewTab, ...styles.viewTabActive } : styles.viewTab} onClick={() => setViewMode('page')}>{t('viewPages')}</button>
+                  <button type="button" aria-pressed={viewMode === 'graph'} style={viewMode === 'graph' ? { ...styles.viewTab, ...styles.viewTabActive } : styles.viewTab} onClick={() => setViewMode('graph')}>{t('viewGraph')}</button>
+                </div>
+              )}
             </div>
             {showRepoPicker ? (
               <>
@@ -632,6 +643,14 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
                   <span style={styles.chip}>{t('cacheInfo')}: {indexNote === undefined ? t('cacheUnchecked') : indexNote === 'rebuilt' ? t('cacheRebuilt') : t('cacheFresh')}</span>
                 </div>
               )}
+              {viewMode === 'graph' ? (
+                <WikiGraphView
+                  api={api} t={t} repoId={repoId} branch={activeBranch}
+                  includeArchived={includeArchived} selectedPageId={selectedPageId}
+                  onOpenPage={pageId => { setViewMode('page'); void openPage(pageId) }}
+                  onChangeArchived={changeArchived}
+                />
+              ) : (
               <div className="vicissitude-plume-browser-layout" style={styles.layout}>
                 <aside style={styles.listColumn} className="vicissitude-plume-browser-list" aria-label={t('pages')}>
                   <div style={styles.listCard} aria-busy={listBusy !== undefined ? true : undefined}>
@@ -978,6 +997,7 @@ export function WikiBrowserPage({ api, t }: WikiBrowserProps): ReactNode {
                   </details>
                 </div>
               </div>
+              )}
             </>
           )}
         </div>

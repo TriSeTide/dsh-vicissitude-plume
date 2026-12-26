@@ -19,6 +19,7 @@ import { ToolGate } from './session/tool-gate.ts';
 import { WikiPromptInjector } from './session/prompt-injection.ts';
 import { SearchService, type SearchInput, type SearchResponse } from './wiki/search.ts';
 import { WikiService, type HistoryInput, type ReadInput } from './wiki/service.ts';
+import { GraphService, type GraphInput, type WikiGraph } from './wiki/graph.ts';
 import { type WikiCommitInput, type WikiCommitResult } from './wiki/commit.ts';
 export interface HostSnapshot {
     readonly repos: readonly RepoView[];
@@ -49,6 +50,7 @@ export declare class VicissitudePlumeService extends TypertRemoteService {
     readonly manager: RepoManager;
     readonly search: SearchService;
     readonly wiki: WikiService;
+    readonly graph: GraphService;
     readonly locator: SessionLocator;
     readonly bindings: SessionBindings;
     readonly gate: ToolGate;
@@ -167,6 +169,9 @@ export declare class VicissitudePlumeService extends TypertRemoteService {
         repoId: string;
         branch?: string;
     }): Promise<unknown>;
+    browserGraph(input: {
+        repoId: string;
+    } & GraphInput): Promise<WikiGraph>;
     private repoForTool;
     /** Backend of wiki_search. */
     toolSearch(sessionId: string | undefined, hasToolStep: boolean, input: SearchInput, signal: AbortSignal): Promise<SearchResponse>;

@@ -112,6 +112,19 @@ describe('vicissitudePlume client RPC adapter', () => {
     expect(snapshot.repos[0]?.availableBranches).toEqual([])
   })
 
+  it('maps graph to browserGraph with branch/includeArchived and returns the graph payload unchanged', async () => {
+    const graph = {
+      repoId: 'repo_1', branch: 'feature', head: 'h', availableBranches: ['main', 'feature'], includeArchived: true,
+      nodes: [], links: [], sourceLinks: [], kinds: [], stats: { pageCount: 0, linkCount: 0, orphanCount: 0, sourceCount: 0 },
+    }
+    const { rpc, calls } = fakeRpc(graph)
+    const api = createVicissitudePlumeApi(rpc)
+    const result = await api.graph({ repoId: 'repo_1', branch: 'feature', includeArchived: true }, new AbortController().signal)
+    expect(calls).toEqual([{ endpoint: ENDPOINTS.browserGraph, payload: { args: { input: { repoId: 'repo_1', branch: 'feature', includeArchived: true } } } }])
+    expect(ENDPOINTS.browserGraph).toBe('vicissitudePlume/browserGraph')
+    expect(result).toEqual(graph)
+  })
+
   it('forwards branch on browse/search/read/history/lint and targeted retrySync, and keeps error details', async () => {
     const { rpc, calls } = fakeRpc({ repoId: 'repo_1', branch: 'feature', head: 'head', availableBranches: ['feature', 'main'], pages: [] })
     const api = createVicissitudePlumeApi(rpc)

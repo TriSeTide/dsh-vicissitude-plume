@@ -36,6 +36,7 @@ The authoritative text is `wiki/**.md` in the repository and the history is in G
 
 ### Memory prompt and short index overview
 
+- The default text includes a “make memory a network” section: when writing about an existing related page, cite it in the body as `[[target pageId|display text]]` (confirm the `pageId` with `wiki_search`/`wiki_read` first). Link only real, relevant pages and do not rely on `Index` alone; when revising a page, keep and add meaningful citations.
 - Each Wiki repository stores its own editable **memory prompt text** (there is no per-repository enable switch and no fixed character limit). New repositories use the built-in “Wiki long-term memory” text by default; old state without `prompt` loads that default, old `{ enabled, text }` records migrate to text only, missing or malformed stored values fall back to the default text, and an explicitly saved empty text is preserved.
 - A **Memory prompt** button sits to the right of **Delete** on every repository card in Settings. Its dialog only edits multiline text, restores the default, saves or cancels; it has no enable/disable switch.
 - Injection is controlled by **two independent session-level switches** at the bottom of the top Wiki picker menu, shown only while a concrete repository is selected: **Auto-inject memory prompt** and **Auto-inject short index overview** (Chinese: 「自动注入记忆提示词」「自动注入短索引总览」). Both default to `true` and are stored in that Session's binding (`session-bindings.json`). A new Session inherits only the workspace's repository selection, never non-default switches. **Do not use a Wiki** hides both switches and injects neither prompt nor overview (the five tools stay hidden) regardless of stored values; switching to another repository keeps applying that Session's saved values.
@@ -66,6 +67,7 @@ The authoritative text is `wiki/**.md` in the repository and the history is in G
 - The header has a **Pull code and rebuild index** button for the selected repository and current **View branch**: it runs generic `git fetch --no-tags origin` and only fast-forwards when local HEAD is an ancestor of remote HEAD; divergence, fetch failures or dirty/untracked worktrees are rejected safely with visible errors. While running the button is disabled/busy to prevent duplicate clicks; success reloads the list, the current page and any loaded lint, and force-checks `SearchService.ensureFresh` for that branch's SQLite index even when up to date, locally ahead or without an origin. It never pushes, merges, rebases or forces.
 - It supports search, including archived pages, links and backlinks, raw sources, old versions, read-more paging, history pagination and lint results.
 - The browser never edits page content; apart from the fetch + safe fast-forward **Pull code and rebuild index** button it is read-only. Writes happen only through the model's `wiki_commit` or by editing the Git repository directly.
+- A **Pages / Graph** switch at the top opens a read-only 2D SVG **knowledge graph** built from the viewed branch HEAD pages and real `[[pageId|text]]` references (`browserGraph`, no third-party graph library). Nodes are colored by kind and sized by connection count; the view supports a global graph or a local graph centered on the selected page (depth 1–3), kind/keyword filters, show/hide orphans and archived pages, hover highlighting with neighbor counts, click-to-open page, and zoom/pan/fit. The faint dashed lines shown by default are **same-folder helper links** for layout grouping only; they are not citations and can be turned off in the sidebar. The graph never modifies the repository or SQLite.
 
 ### Settings, credentials and sync
 
@@ -92,7 +94,7 @@ Pick a target DSH profile (`<profile>` below).
 **From npm:**
 
 ```sh
-dsh plugin --profile <profile> add @trisetide/vicissitude-plume@0.3.0
+dsh plugin --profile <profile> add @trisetide/vicissitude-plume@0.4.0
 ```
 
 **From GitHub:**

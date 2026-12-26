@@ -9,6 +9,7 @@ import { SettingsPage } from '../src/client/SettingsPage.tsx'
 import { DEFAULT_WIKI_MEMORY_PROMPT } from '../src/prompt.ts'
 import { RepoPicker } from '../src/client/RepoPicker.tsx'
 import { WikiBrowserPage } from '../src/client/WikiBrowserPage.tsx'
+import type { WikiGraph } from '../src/client/api.ts'
 
 function tOf(dict: Record<string, string>): (key: string) => string {
   return key => dict[key] ?? key
@@ -1517,5 +1518,160 @@ describe('manual pull code and rebuild index controls', () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('pull failed: authentication')
     expect(pullButton().disabled).toBe(false)
     expect(pullButton().textContent?.trim()).toBe(zh.pullRepo)
+  })
+})
+
+
+describe('Wiki browser knowledge graph view', () => {
+  const pageThree: PageSummary = {
+    pageId: 'pg_three', path: 'wiki/three.md', title: 'Page Three', kind: 'note', status: 'active',
+    revision: 'c'.repeat(40), aliases: ['third'], sources: [],
+  }
+  const graphOf = (includeArchived: boolean): WikiGraph => ({
+    repoId: existingRepo.repoId, branch: 'main', head: existingRepo.head ?? '', availableBranches: ['main'], includeArchived,
+    nodes: [
+      { pageId: pageOne.pageId, title: pageOne.title, path: pageOne.path, kind: 'topic', status: 'active', aliases: [], degree: 1, inDegree: 0, outDegree: 1, linkCount: 1, backlinkCount: 0, sourceCount: 0, orphan: false },
+      { pageId: pageTwo.pageId, title: pageTwo.title, path: pageTwo.path, kind: 'topic', status: 'active', aliases: [], degree: 1, inDegree: 1, outDegree: 0, linkCount: 0, backlinkCount: 1, sourceCount: 0, orphan: false },
+      { pageId: pageThree.pageId, title: pageThree.title, path: pageThree.path, kind: 'note', status: 'active', aliases: ['third'], degree: 0, inDegree: 0, outDegree: 0, linkCount: 0, backlinkCount: 0, sourceCount: 0, orphan: true },
+    ],
+    links: [{ source: pageOne.pageId, target: pageTwo.pageId, label: 'Page Two' }],
+    sourceLinks: [],
+    kinds: [{ kind: 'topic', count: 2 }, { kind: 'note', count: 1 }],
+    stats: { pageCount: 3, linkCount: 1, orphanCount: 1, sourceCount: 0 },
+  })
+  const browserApi = (graphCalls: { repoId: string; branch: string | undefined; includeArchived: boolean | undefined }[], reads: string[]) => stubApi({
+    state: async () => ({ ...emptySnapshot, repos: [existingRepo] }),
+    browse: async input => ({ repoId: input.repoId, branch: input.branch ?? 'main', head: existingRepo.head ?? '', availableBranches: ['main'], pages: [pageOne, pageTwo, pageThree] }),
+    read: async input => { reads.push(input.ref); return pageReadOf(pageOne, 'BODY:' + input.ref) },
+    graph: async input => { graphCalls.push({ repoId: input.repoId, branch: input.branch, includeArchived: input.includeArchived }); return graphOf(input.includeArchived === true) },
+  })
+
+  it('switches page/graph views, renders real link and dashed helper lines, and opens a clicked node as a page', async () => {
+    const graphCalls: { repoId: string; branch: string | undefined; includeArchived: boolean | undefined }[] = []
+    const reads: string[] = []
+    const container = await mount(createElement(WikiBrowserPage, { api: browserApi(graphCalls, reads), t: tOf(zh) } as never))
+    await waitFor(() => container.textContent?.includes(pageOne.title) ?? false)
+    expect(container.querySelector('.vicissitude-plume-browser-layout')).not.toBeNull()
+    await click(buttonsNamed(container, zh.viewGraph)[0]!)
+    await waitFor(() => graphCalls.length === 1)
+    expect(graphCalls[0]).toEqual({ repoId: existingRepo.repoId, branch: 'main', includeArchived: false })
+    await waitFor(() => container.querySelectorAll('[data-graph-node]').length === 3)
+    expect(container.querySelector('.vicissitude-plume-browser-layout')).toBeNull()
+    expect(container.querySelector('svg')?.getAttribute('aria-label')).toContain('3 个页面')
+    expect(container.textContent).toContain('topic (2)')
+    expect(container.textContent).toContain('note (1)')
+    expect(container.querySelectorAll('line[stroke-dasharray]').length).toBe(1)
+    expect(container.querySelectorAll('line:not([stroke-dasharray])').length).toBe(1)
+    expect(buttonsNamed(container, zh.graphLocal)[0]!.disabled).toBe(true)
+    const svg = container.querySelector('svg.vicissitude-plume-graph-svg')!
+    const beforeViewBox = svg.getAttribute('viewBox')
+    await act(async () => {
+      svg.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 100, clientY: 100 }))
+      svg.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, cancelable: true, button: 0, clientX: 140, clientY: 120 }))
+      svg.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: 140, clientY: 120 }))
+      await Promise.resolve()
+    })
+    await waitFor(() => svg.getAttribute('viewBox') !== beforeViewBox)
+    expect(container.querySelectorAll('[data-graph-node]').length).toBe(3)
+    await click(container.querySelector('[data-graph-node="' + pageOne.pageId + '"]')!)
+    await waitFor(() => reads.includes(pageOne.pageId))
+    await waitFor(() => container.textContent?.includes('BODY:' + pageOne.pageId) ?? false)
+    expect(container.querySelector('[data-graph-node]')).toBeNull()
+    expect(buttonsNamed(container, zh.viewPages)[0]!.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('filters by kind, search and orphans, toggles helper links/archived, and zooms/fits the graph', async () => {
+    const graphCalls: { repoId: string; branch: string | undefined; includeArchived: boolean | undefined }[] = []
+    const reads: string[] = []
+    const container = await mount(createElement(WikiBrowserPage, { api: browserApi(graphCalls, reads), t: tOf(zh) } as never))
+    await waitFor(() => container.textContent?.includes(pageOne.title) ?? false)
+    await click(buttonsNamed(container, zh.viewGraph)[0]!)
+    await waitFor(() => container.querySelectorAll('[data-graph-node]').length === 3)
+    const noteBox = container.querySelector<HTMLInputElement>('input[aria-label="' + zh.graphKindToggle.replace('{kind}', 'note') + '"]')!
+    await click(noteBox)
+    await waitFor(() => container.querySelectorAll('[data-graph-node]').length === 2)
+    expect(container.querySelector('[data-graph-node="' + pageThree.pageId + '"]')).toBeNull()
+    await click(noteBox)
+    await waitFor(() => container.querySelectorAll('[data-graph-node]').length === 3)
+    const searchBox = container.querySelector<HTMLInputElement>('input[type="search"]')!
+    await typeInto(searchBox, 'Page Three')
+    await waitFor(() => container.querySelectorAll('[data-graph-node]').length === 1)
+    expect(container.querySelector('[data-graph-node]')?.getAttribute('data-graph-node')).toBe(pageThree.pageId)
+    expect(container.textContent).toContain('匹配 1 个节点')
+    await typeInto(searchBox, '')
+    await waitFor(() => container.querySelectorAll('[data-graph-node]').length === 3)
+    const orphanBox = fieldInput(container, zh.graphShowOrphans)
+    await click(orphanBox)
+    await waitFor(() => container.querySelectorAll('[data-graph-node]').length === 2)
+    expect(container.querySelector('[data-graph-node="' + pageThree.pageId + '"]')).toBeNull()
+    await click(orphanBox)
+    await waitFor(() => container.querySelectorAll('[data-graph-node]').length === 3)
+    expect(container.querySelectorAll('line[stroke-dasharray]').length).toBe(1)
+    const folderBox = fieldInput(container, zh.graphShowFolderLinks)
+    await click(folderBox)
+    await waitFor(() => container.querySelectorAll('line[stroke-dasharray]').length === 0)
+    expect(container.querySelectorAll('line').length).toBe(1)
+    await click(folderBox)
+    await waitFor(() => container.querySelectorAll('line[stroke-dasharray]').length === 1)
+    const zoomIn = container.querySelector<HTMLButtonElement>('button[aria-label="' + zh.graphZoomIn + '"]')!
+    await click(zoomIn)
+    await waitFor(() => container.textContent?.includes('125%') ?? false)
+    await click(zoomIn)
+    await waitFor(() => container.textContent?.includes('156%') ?? false)
+    await click(buttonsNamed(container, zh.graphFit)[0]!)
+    await waitFor(() => container.textContent?.includes('100%') ?? false)
+    const archiveBox = fieldInput(container, zh.includeArchived)
+    await click(archiveBox)
+    await waitFor(() => graphCalls.length >= 2)
+    expect(graphCalls[graphCalls.length - 1]?.includeArchived).toBe(true)
+    await waitFor(() => container.querySelectorAll('[data-graph-node]').length === 3)
+  })
+
+  it('re-centers on the selected page for local graph and disables local when no page is selected', async () => {
+    const graphCalls: { repoId: string; branch: string | undefined; includeArchived: boolean | undefined }[] = []
+    const reads: string[] = []
+    const container = await mount(createElement(WikiBrowserPage, { api: browserApi(graphCalls, reads), t: tOf(zh) } as never))
+    await waitFor(() => container.textContent?.includes(pageOne.title) ?? false)
+    await click(buttonsNamed(container, zh.viewGraph)[0]!)
+    await waitFor(() => container.querySelectorAll('[data-graph-node]').length === 3)
+    expect(buttonsNamed(container, zh.graphLocal)[0]!.disabled).toBe(true)
+    await click(buttonsNamed(container, zh.viewPages)[0]!)
+    await waitFor(() => container.querySelector('.vicissitude-plume-browser-layout') !== null)
+    await click(Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes(pageOne.title))!)
+    await waitFor(() => container.textContent?.includes('BODY:' + pageOne.pageId) ?? false)
+    await click(buttonsNamed(container, zh.viewGraph)[0]!)
+    await waitFor(() => container.querySelectorAll('[data-graph-node]').length === 3)
+    const local = buttonsNamed(container, zh.graphLocal)[0]!
+    expect(local.disabled).toBe(false)
+    await click(fieldInput(container, zh.graphShowFolderLinks))
+    await click(local)
+    await waitFor(() => container.querySelectorAll('[data-graph-node]').length === 2)
+    expect(buttonsNamed(container, zh.graphLocal)[0]!.getAttribute('aria-pressed')).toBe('true')
+    expect(container.textContent).toContain('局部中心：Page One')
+    const depth = container.querySelector<HTMLSelectElement>('select[aria-label="' + zh.graphDepth + '"]')!
+    expect(depth.disabled).toBe(false)
+    expect(depth.value).toBe('1')
+    await click(buttonsNamed(container, zh.graphGlobal)[0]!)
+    await waitFor(() => container.querySelectorAll('[data-graph-node]').length === 3)
+  })
+
+  it('shows a graph load alert and recovers after retry', async () => {
+    let fail = true
+    const api = stubApi({
+      state: async () => ({ ...emptySnapshot, repos: [existingRepo] }),
+      browse: async input => ({ repoId: input.repoId, branch: input.branch ?? 'main', head: existingRepo.head ?? '', availableBranches: ['main'], pages: [pageOne, pageTwo, pageThree] }),
+      graph: async () => { if (fail) throw new VicissitudePlumeRemoteError('vicissitudePlume/WIKI_STORE_UNAVAILABLE', 'graph unavailable'); return graphOf(false) },
+    })
+    const container = await mount(createElement(WikiBrowserPage, { api, t: tOf(zh) } as never))
+    await waitFor(() => container.textContent?.includes(pageOne.title) ?? false)
+    await click(buttonsNamed(container, zh.viewGraph)[0]!)
+    await waitFor(() => container.textContent?.includes('graph unavailable') ?? false)
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('graph unavailable')
+    fail = false
+    const retry = buttonsNamed(container, zh.pickerRetry)[0]!
+    expect(retry).toBeDefined()
+    await click(retry)
+    await waitFor(() => container.querySelectorAll('[data-graph-node]').length === 3)
+    expect(container.querySelector('[role="alert"]')).toBeNull()
   })
 })

@@ -139,6 +139,20 @@ export interface LintResult {
   readonly pageCount: number; readonly sourceCount: number
 }
 export interface BrowseResult { readonly repoId: string; readonly branch: string; readonly head: string; readonly availableBranches: readonly string[]; readonly pages: readonly PageSummary[] }
+export interface GraphNode {
+  readonly pageId: string; readonly title: string; readonly path: string; readonly kind: string | null; readonly status: string;
+  readonly aliases: readonly string[]; readonly degree: number; readonly inDegree: number; readonly outDegree: number;
+  readonly linkCount: number; readonly backlinkCount: number; readonly sourceCount: number; readonly orphan: boolean
+}
+export interface GraphLink { readonly source: string; readonly target: string; readonly label: string }
+export interface GraphSourceLink { readonly pageId: string; readonly sourceId: string; readonly available: boolean }
+export interface GraphKindCount { readonly kind: string; readonly count: number }
+export interface WikiGraph {
+  readonly repoId: string; readonly branch: string; readonly head: string; readonly availableBranches: readonly string[]; readonly includeArchived: boolean;
+  readonly nodes: readonly GraphNode[]; readonly links: readonly GraphLink[]; readonly sourceLinks: readonly GraphSourceLink[]; readonly kinds: readonly GraphKindCount[];
+  readonly stats: { readonly pageCount: number; readonly linkCount: number; readonly orphanCount: number; readonly sourceCount: number }
+}
+export interface GraphQueryInput { readonly repoId: string; readonly branch?: string; readonly includeArchived?: boolean }
 
 export interface RepositoryInputDraft {
   readonly name: string; readonly location: string; readonly branch?: string;
@@ -168,6 +182,7 @@ export const ENDPOINTS = {
   setSessionInjection: 'vicissitudePlume/setSessionInjection',
   browse: 'vicissitudePlume/browse', browserSearch: 'vicissitudePlume/browserSearch',
   browserRead: 'vicissitudePlume/browserRead', browserHistory: 'vicissitudePlume/browserHistory', browserLint: 'vicissitudePlume/browserLint',
+  browserGraph: 'vicissitudePlume/browserGraph',
 } as const
 
 function recordOf(value: unknown): Record<string, unknown> {
@@ -242,6 +257,7 @@ export interface VicissitudePlumeApi {
   read(input: { repoId: string; ref: string; revision?: string; offset?: number; limit?: number; branch?: string }, signal: AbortSignal): Promise<ReadResult>
   history(input: { repoId: string; pageId: string; limit?: number; offset?: number; branch?: string }, signal: AbortSignal): Promise<HistoryResult>
   lint(input: { repoId: string; branch?: string }, signal: AbortSignal): Promise<LintResult>
+  graph(input: GraphQueryInput, signal: AbortSignal): Promise<WikiGraph>
 }
 
 export function createVicissitudePlumeApi(rpc: Pick<ClientConnectionRpc, 'call'>): VicissitudePlumeApi {
@@ -300,6 +316,7 @@ export function createVicissitudePlumeApi(rpc: Pick<ClientConnectionRpc, 'call'>
     read: async (input, signal) => await invoke(ENDPOINTS.browserRead, { input }, signal) as ReadResult,
     history: async (input, signal) => await invoke(ENDPOINTS.browserHistory, { input }, signal) as HistoryResult,
     lint: async (input, signal) => await invoke(ENDPOINTS.browserLint, { input }, signal) as LintResult,
+    graph: async (input, signal) => await invoke(ENDPOINTS.browserGraph, { input }, signal) as WikiGraph,
   }
 }
 

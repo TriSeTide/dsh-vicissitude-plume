@@ -36,6 +36,7 @@
 
 ### 记忆提示词与短索引总览
 
+- 默认文本包含「让记忆连成网」指引：写到已有且相关的页面时，正文用 `[[目标页面的 pageId|显示文字]]` 引用（先用 `wiki_search`/`wiki_read` 确认 `pageId`），只链接真实存在且相关的页面，不只靠 `Index` 排目录；修订旧页时保留并补齐引用。
 - 每个 Wiki 仓库独立保存一段可编辑的**记忆提示词文本**（没有每仓库启用开关，也不设固定字符上限），默认预置「Wiki 长期记忆」默认文本；旧状态缺少 `prompt` 时加载默认文本，旧 `{ enabled, text }` 记录迁移为只保留 `text`，缺失或非法存值回退默认文本，用户保存的空文本保留。
 - 设置页每个仓库卡片的「删除」右侧有「记忆提示词」按钮，打开弹窗即可多行编辑文本、恢复默认、保存或取消；该弹窗不再有启用/关闭开关。
 - 注入由**会话级**两个独立开关控制，位于顶部 Wiki 下拉菜单最底部，仅在已选具体仓库时显示：中文为「自动注入记忆提示词」「自动注入短索引总览」，英文为 `Auto-inject memory prompt`、`Auto-inject short index overview`。两个开关默认均为 `true`，保存在该会话的绑定（`session-bindings.json`）中；新会话只继承工作区的仓库选择，不继承非默认开关。选择「不使用 Wiki」时两个开关隐藏，且无论此前取值如何都不注入提示词或总览、五个工具保持隐藏；切换到另一仓库时开关按该会话保存的值继续生效。
@@ -66,6 +67,7 @@
 - 顶部有「拉代码并重建索引」按钮：对当前选中的仓库和当前「查看分支」执行通用 `git fetch --no-tags origin`，仅在本地 HEAD 是远端 HEAD 祖先时安全 fast-forward；分叉、fetch 失败或 dirty/untracked 等按错误安全拒绝。等待期间按钮 disabled/busy（防止重复点击），成功后重新加载列表、当前页和已加载的 lint，并强制 `SearchService.ensureFresh` 重建当前分支 SQLite 搜索索引（即使 up-to-date / 本地领先 / 无 origin 也检查）；失败显示真实脱敏错误。该按钮不 push、不 merge、不 rebase、不 force。
 - 支持全文搜索、包含归档页、查看链接与反链、来源原文、旧版本、续读、历史分页和 lint 结果。
 - 浏览页不直接编辑页面内容；除了只做 fetch + 安全 fast-forward 的「拉代码并重建索引」按钮外只读，写入只通过模型调用 `wiki_commit` 或直接修改 Git 仓库。
+- 顶部有「页面 / 图谱」切换：**图谱** 从当前查看分支 HEAD 的页面和真实 `[[pageId|文字]]` 引用构建 2D SVG 图谱（`browserGraph`，无第三方图库），节点按 kind 着色、按连接度缩放，支持全局图 / 以当前选中页为中心的局部图（深度 1–3）、kind 与关键词筛选、显示/隐藏孤立页和归档页、悬停高亮邻居与连接数、点击节点打开页面、缩放/平移/适配。默认显示的浅色虚线是**同目录结构辅助线**，只帮助布局分组，不是真实引用，可在侧栏关闭。图谱完全只读，不修改仓库或 SQLite。
 
 ### 设置、凭据与同步
 
@@ -92,7 +94,7 @@
 **从 npm 安装：**
 
 ```sh
-dsh plugin --profile <profile> add @trisetide/vicissitude-plume@0.3.0
+dsh plugin --profile <profile> add @trisetide/vicissitude-plume@0.4.0
 ```
 
 **从 GitHub 安装：**
