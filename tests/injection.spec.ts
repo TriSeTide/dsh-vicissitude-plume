@@ -15,6 +15,7 @@ import { createDetachedSession, mountAgentLoopTestDependencies, mountAgentLoopTe
 import * as VicissitudePlume from '../src/index.ts'
 import type { VicissitudePlumeService } from '../src/service.ts'
 import { DEFAULT_WIKI_MEMORY_PROMPT } from '../src/prompt.ts'
+import { WIKI_TOOL_NAMES } from '../src/types.ts'
 import { MemoryCredentials } from './helpers.ts'
 import {
   WIKI_OVERVIEW_REPLACEMENT_NOTICE, WIKI_OVERVIEW_RETIREMENT_NOTICE, WIKI_OVERVIEW_SECTION_NAME,
@@ -264,6 +265,78 @@ describe('real DSH systemPrompt injection per Agent', () => {
     expect(await sectionOf(after, WIKI_PROMPT_SECTION_NAME)).toBeUndefined()
     expect(await sectionOf(after, WIKI_OVERVIEW_SECTION_NAME)).toBeUndefined()
   }, 180_000)
+
+  it('inherits memory prompt and overview injection through nested subagents and follows parent switches', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'vp-prompt-lineage-'))
+    const project = join(root, 'project')
+    await mkdir(project, { recursive: true })
+    const ctx = new Context()
+    onTestFinished(async () => {
+      await ctx.fiber.dispose().catch(() => undefined)
+      await rm(root, { recursive: true, force: true }).catch(() => undefined)
+    })
+    await mountAgentLoopTestDependencies(ctx, { systemPrompt: { personaPrefix: '', personaSuffix: '' } })
+    ctx.reflect.provide('credentials', new MemoryCredentials())
+    const harness = await mountAgentLoopTestHarness(ctx)
+    const parentId = SessionId('prompt-lineage-root')
+    const parent = await harness.create(parentId, { provider: 'mock', model: 'mock' }, { cwd: project })
+    const fiber = await ctx.plugin(VicissitudePlume, { stateDir: join(root, 'state') })
+    const service = ctx.get('vicissitudePlume') as VicissitudePlumeService
+    const added = await service.addRepo({ name: 'Lineage Wiki', location: join(root, 'wiki') })
+    const repoId = added.repos[0]!.repoId
+    const prompt = 'LINEAGE_PROMPT: inherited by children.'
+    const overview = '# Lineage overview\n\nShared through the session tree.'
+    await service.setRepoPrompt({ repoId, prompt: { text: prompt } })
+    await service.setSessionRepo({ sessionId: parentId, repoId })
+    const signal = new AbortController().signal
+    await service.toolCommit(parentId, false, {
+      idempotencyKey: 'lineage-overview-create',
+      operations: [{ op: 'create', title: 'Overview', path: 'wiki/overview.md', body: overview }],
+    }, signal)
+    const child = await harness.create(SessionId('prompt-lineage-child'), { provider: 'mock', model: 'mock' }, {
+      cwd: project, origin: 'subagent', parentSession: parent.id,
+    } as never)
+    const grandchild = await harness.create(SessionId('prompt-lineage-grand'), { provider: 'mock', model: 'mock' }, {
+      cwd: project, origin: 'subagent', parentSession: child.session.id,
+    } as never)
+    const sectionOf = async (agent: typeof parent, name: string) => (await ctx.systemPrompt.assemble(assembleContextFor(agent))).sections.find(section => section.name === name)
+    const memoryText = async (agent: typeof parent): Promise<string> => (await sectionOf(agent, WIKI_PROMPT_SECTION_NAME))?.text ?? ''
+    const overviewText = async (agent: typeof parent): Promise<string> => (await sectionOf(agent, WIKI_OVERVIEW_SECTION_NAME))?.text ?? ''
+    const toolNames = (agent: typeof parent): string[] => ToolStep.capture(ctx.tools, agent).declarations.map(definition => definition.name)
+
+    await waitFor(async () => (await memoryText(child)) === prompt && (await overviewText(grandchild)) === overview)
+    expect(await memoryText(parent)).toBe(prompt)
+    expect(await memoryText(child)).toBe(prompt)
+    expect(await memoryText(grandchild)).toBe(prompt)
+    expect(await overviewText(parent)).toBe(overview)
+    expect(await overviewText(child)).toBe(overview)
+    expect(await overviewText(grandchild)).toBe(overview)
+    expect(toolNames(child)).toEqual(expect.arrayContaining([...WIKI_TOOL_NAMES]))
+    expect(toolNames(grandchild)).toEqual(expect.arrayContaining([...WIKI_TOOL_NAMES]))
+    expect((await service.getSessionRepo('prompt-lineage-grand')).repoId).toBe(repoId)
+
+    await service.setSessionInjection({ sessionId: parentId, injectMemoryPrompt: false })
+    expect(await memoryText(parent)).toBe('')
+    expect(await memoryText(child)).toBe('')
+    expect(await memoryText(grandchild)).toBe('')
+    expect(await overviewText(grandchild)).toBe(overview)
+    await service.setSessionInjection({ sessionId: parentId, injectOverview: false })
+    expect(await overviewText(child)).toBe('')
+    expect(await overviewText(grandchild)).toBe('')
+    await service.setSessionInjection({ sessionId: parentId, injectMemoryPrompt: true, injectOverview: true })
+    expect(await memoryText(grandchild)).toBe(prompt)
+    expect(await overviewText(grandchild)).toBe(overview)
+
+    await service.setSessionRepo({ sessionId: parentId, repoId: null })
+    expect(await memoryText(child)).toBe('')
+    expect(await overviewText(grandchild)).toBe('')
+    expect(toolNames(child)).not.toContain('wiki_search')
+    expect(toolNames(grandchild)).not.toContain('wiki_search')
+    await service.setSessionRepo({ sessionId: parentId, repoId })
+    expect(await memoryText(grandchild)).toBe(prompt)
+    expect(toolNames(grandchild)).toEqual(expect.arrayContaining([...WIKI_TOOL_NAMES]))
+    await fiber.dispose()
+  }, 120_000)
 
   it('keeps both sections in the rebuilt system head after context compaction and tracks later prompt and overview edits', async () => {
     const root = await mkdtemp(join(tmpdir(), 'vp-prompt-compaction-'))

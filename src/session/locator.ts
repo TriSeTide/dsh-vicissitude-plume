@@ -12,15 +12,23 @@ import type { Context } from '@deepseek-ai/cordis'
 export interface AgentLike {
   readonly session: {
     readonly id: string
-    readonly header: { readonly cwd?: string }
+    readonly header: SessionHeaderLike
   }
 }
 
+/** Header fields consulted for workspace identity and subagent lineage. */
+export interface SessionHeaderLike {
+  readonly cwd?: string
+  readonly createdAt?: number
+  readonly parentSession?: string
+  readonly origin?: string
+}
+
 interface AgentRegistryLike { list(): AgentLike[] }
-interface SessionLike { readonly id: string; readonly header: { readonly cwd?: string; readonly createdAt?: number } }
+interface SessionLike { readonly id: string; readonly header: SessionHeaderLike & { readonly id?: string } }
 interface SessionStoreLike { get(id: string): SessionLike | undefined }
 interface SessionQueryLike {
-  listSessions(signal?: AbortSignal): Promise<readonly { readonly header: { readonly id: string; readonly cwd?: string; readonly createdAt?: number } }[]>
+  listSessions(signal?: AbortSignal): Promise<readonly { readonly header: SessionHeaderLike & { readonly id: string } }[]>
 }
 interface SessionControllerLike {
   list?(request: object, signal: AbortSignal): Promise<{ readonly items: readonly { readonly sessionId: string; readonly cwd?: string }[] }>
@@ -46,6 +54,26 @@ export class SessionLocator {
   private agents(): AgentLike[] {
     const registry = this.ctx.get('agents') as AgentRegistryLike | undefined
     try { return registry?.list() ?? [] } catch { return [] }
+  }
+
+  /** Best-effort Session header lookup: live Agent, session store, then session query. */
+  async headerFor(sessionId: string, signal?: AbortSignal): Promise<SessionHeaderLike | undefined> {
+    const live = this.agents().find(agent => agent.session.id === sessionId)
+    if (live !== undefined) return live.session.header
+    const store = this.ctx.get('sessions') as SessionStoreLike | undefined
+    try {
+      const session = store?.get(sessionId)
+      if (session !== undefined) return session.header
+    } catch { /* optional */ }
+    const query = this.ctx.get('sessionQuery') as SessionQueryLike | undefined
+    if (query !== undefined) {
+      try {
+        const records = await query.listSessions(signal)
+        const found = records.find(record => record.header.id === sessionId)
+        if (found !== undefined) return found.header
+      } catch { /* optional */ }
+    }
+    return undefined
   }
 
   /** Best-effort cwd lookup across live agents, the session store, and queries. */
@@ -78,24 +106,7 @@ export class SessionLocator {
 
   /** Best-effort session creation timestamp (epoch ms) used to distinguish new vs pre-existing sessions. */
   async createdAtFor(sessionId: string): Promise<number | undefined> {
-    const liveSession = this.agents().find(agent => agent.session.id === sessionId)?.session as
-      | { readonly header?: { readonly createdAt?: number } }
-      | undefined
-    if (liveSession?.header?.createdAt !== undefined) return liveSession.header.createdAt
-    const store = this.ctx.get('sessions') as SessionStoreLike | undefined
-    try {
-      const createdAt = store?.get(sessionId)?.header.createdAt
-      if (createdAt !== undefined) return createdAt
-    } catch { /* optional */ }
-    const query = this.ctx.get('sessionQuery') as SessionQueryLike | undefined
-    if (query !== undefined) {
-      try {
-        const records = await query.listSessions()
-        const createdAt = records.find(record => record.header.id === sessionId)?.header.createdAt
-        if (createdAt !== undefined) return createdAt
-      } catch { /* optional */ }
-    }
-    return undefined
+    return (await this.headerFor(sessionId))?.createdAt
   }
 
   /** Stable workspace key: workspace:<id> when recognized, else canonical path. */

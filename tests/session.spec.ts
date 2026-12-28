@@ -89,11 +89,11 @@ describe('session repository selection and workspace inheritance (AC-03)', () =>
 })
 
 describe('global tools and session-scoped eligibility gate (AC-04)', () => {
-  function fakeAgent(id: string, cwd: string) {
+  function fakeAgent(id: string, cwd: string, header: Record<string, unknown> = {}) {
     const calls: { filter: { deny: string[] } }[] = []
     let released = 0
     const agent = {
-      session: { id, header: { cwd } },
+      session: { id, header: { cwd, ...header } },
       ctx: {
         tools: {
           restrict(filter: { deny: string[] }): () => void {
@@ -125,6 +125,64 @@ describe('global tools and session-scoped eligibility gate (AC-04)', () => {
     expect(fake.calls).toHaveLength(2)
     h.gate.dispose()
     expect(fake.released()).toBe(2)
+  })
+
+  it('inherits a session repository and injection switches down every subagent level but not into ordinary forks', async () => {
+    const h = await createHarness()
+    onTestFinished(h.cleanup)
+    const repoA = await h.manager.addRepository({ name: 'Wiki A', location: join(h.root, 'wiki-a') })
+    const repoB = await h.manager.addRepository({ name: 'Wiki B', location: join(h.root, 'wiki-b') })
+    const parent = fakeAgent('t-root', '/tree-project')
+    const child = fakeAgent('t-child', '/tree-project', { origin: 'subagent', parentSession: 't-root' })
+    const grandchild = fakeAgent('t-grand', '/tree-project', { origin: 'subagent', parentSession: 't-child' })
+    const fork = fakeAgent('t-fork', '/tree-project', { parentSession: 't-root' })
+    ;(h.ctx as unknown as { provide(key: string, value: unknown): void }).provide('agents', { list: () => [parent.agent, child.agent, grandchild.agent, fork.agent] })
+    // A stale child-local binding from before this fix must never override the parent.
+    await h.store.mutate((draft) => {
+      draft.bindings['t-child'] = { repoId: repoB.repoId, injectMemoryPrompt: true, injectOverview: true, updatedAt: 'seed' }
+    })
+    await h.gate.start()
+    expect(parent.calls).toHaveLength(1)
+    expect(child.calls).toHaveLength(1)
+    expect(grandchild.calls).toHaveLength(1)
+    expect(fork.calls).toHaveLength(1)
+    expect(await h.bindings.ensure('t-child')).toBeNull()
+    expect(await h.bindings.ensure('t-grand')).toBeNull()
+
+    await h.bindings.setSessionRepo('t-root', repoA.repoId)
+    await h.gate.reconcileAll()
+    expect(parent.released()).toBe(1)
+    expect(child.released()).toBe(1)
+    expect(grandchild.released()).toBe(1)
+    expect(fork.released()).toBe(0)
+    expect(await h.bindings.ensure('t-child')).toBe(repoA.repoId)
+    expect(await h.bindings.ensure('t-grand')).toBe(repoA.repoId)
+    expect(await h.bindings.ensure('t-fork')).toBeNull()
+
+    // Switching through a subagent updates the shared owner binding for the whole tree.
+    await h.bindings.setSessionRepo('t-grand', repoB.repoId)
+    await h.gate.reconcileAll()
+    expect(await h.bindings.ensure('t-root')).toBe(repoB.repoId)
+    expect(await h.bindings.ensure('t-child')).toBe(repoB.repoId)
+    expect(await h.bindings.ensure('t-grand')).toBe(repoB.repoId)
+    expect(parent.calls).toHaveLength(1)
+    expect(child.calls).toHaveLength(1)
+
+    await h.bindings.setSessionInjections('t-root', { injectMemoryPrompt: false })
+    expect((await h.bindings.ensureBinding('t-grand')).injectMemoryPrompt).toBe(false)
+    expect((await h.bindings.ensureBinding('t-grand')).injectOverview).toBe(true)
+
+    await h.bindings.setSessionRepo('t-root', null)
+    await h.gate.reconcileAll()
+    expect(parent.calls).toHaveLength(2)
+    expect(child.calls).toHaveLength(2)
+    expect(grandchild.calls).toHaveLength(2)
+    expect(fork.calls).toHaveLength(1)
+    h.gate.dispose()
+    expect(parent.released()).toBe(2)
+    expect(child.released()).toBe(2)
+    expect(grandchild.released()).toBe(2)
+    expect(fork.released()).toBe(1)
   })
 
   it('pins the repository at step start so a mid-step change waits for the next step', async () => {

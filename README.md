@@ -31,7 +31,7 @@
 
 - 在「设置 → Wiki 记忆」添加、编辑或删除多个 Wiki 仓库，可使用本地绝对路径或远程 Git 地址。
 - 空白新会话页顶部和已有会话标题栏右侧各有一个 Wiki 下拉选择器；默认「不使用 Wiki」，新会话继承同一工作区上次的选择。
-- 选中的仓库在下一个模型步骤生效；该仓库的记忆提示词与短索引总览也按同一步骤边界注入系统提示词。未选库的会话看不到五个 Wiki 工具，也不会注入提示词或总览。
+- 选中的仓库在下一个模型步骤生效；该仓库的记忆提示词与短索引总览也按同一步骤边界注入系统提示词。未选库的会话（及其子代理）看不到五个 Wiki 工具，也不会注入提示词或总览；已选库会话的子代理沿会话树共享同一有效绑定，父会话打开或关闭时整个子树一起生效。
 - 空仓库可按 `llm-wiki.json` 规范初始化；已有合法 Wiki 仓库可直接接入；非空普通 Git 仓库不会被强行改写。
 
 ### 记忆提示词与短索引总览
@@ -39,7 +39,7 @@
 - 默认文本包含「让记忆连成网」指引：写到已有且相关的页面时，正文用 `[[目标页面的 pageId|显示文字]]` 引用（先用 `wiki_search`/`wiki_read` 确认 `pageId`），只链接真实存在且相关的页面，不只靠 `Index` 排目录；修订旧页时保留并补齐引用。
 - 每个 Wiki 仓库独立保存一段可编辑的**记忆提示词文本**（没有每仓库启用开关，也不设固定字符上限），默认预置「Wiki 长期记忆」默认文本；旧状态缺少 `prompt` 时加载默认文本，旧 `{ enabled, text }` 记录迁移为只保留 `text`，缺失或非法存值回退默认文本，用户保存的空文本保留。
 - 设置页每个仓库卡片的「删除」右侧有「记忆提示词」按钮，打开弹窗即可多行编辑文本、恢复默认、保存或取消；该弹窗不再有启用/关闭开关。
-- 注入由**会话级**两个独立开关控制，位于顶部 Wiki 下拉菜单最底部，仅在已选具体仓库时显示：中文为「自动注入记忆提示词」「自动注入短索引总览」，英文为 `Auto-inject memory prompt`、`Auto-inject short index overview`。两个开关默认均为 `true`，保存在该会话的绑定（`session-bindings.json`）中；新会话只继承工作区的仓库选择，不继承非默认开关。选择「不使用 Wiki」时两个开关隐藏，且无论此前取值如何都不注入提示词或总览、五个工具保持隐藏；切换到另一仓库时开关按该会话保存的值继续生效。
+- 注入由**会话级**两个独立开关控制，位于顶部 Wiki 下拉菜单最底部，仅在已选具体仓库时显示：中文为「自动注入记忆提示词」「自动注入短索引总览」，英文为 `Auto-inject memory prompt`、`Auto-inject short index overview`。两个开关默认均为 `true`，保存在该会话的绑定（`session-bindings.json`）中；新会话只继承工作区的仓库选择，不继承非默认开关。选择「不使用 Wiki」时两个开关隐藏，且无论此前取值如何都不注入提示词或总览、五个工具保持隐藏；切换到另一仓库时开关按该会话保存的值继续生效。**子代理（含多层子代理）共享所属顶层会话的有效绑定与两个开关**：父会话选库/关库或切换开关时全部子代理同步生效，不单独保存自己的有效绑定；普通 fork 不继承。
 - 仅当会话选中了仓库且对应开关开启时，才通过 DSH 官方 `systemPrompt` 的 Agent 作用域 section 注入系统提示词：记忆提示词来自仓库设置文本（section `vicissitude-plume:wiki-memory`，order 400）；短索引总览来自所选仓库**默认分支 HEAD** 的 active Markdown 页面 `wiki/overview.md` 正文（section `vicissitude-plume:wiki-overview`，order 410，排在记忆提示词之后）。两者均 `interpolate:false`，不写入仓库、不作为用户消息发送，也不走 `agent.inject`。
 - 总览直接读取 Git 中该提交的 blob（不是 SQLite，也不在插件 state 另存内容），不会自动创建、不会截断、没有字符数限制；页面缺失、正文为空/纯空白或已归档时该 section 为空。`wiki_commit` 成功修改总览、选库、切换开关、仓库默认分支/配置变更、卸载，以及 DSH 启动、每回合首步或手动「拉代码并重建索引」触发 fast-forward 改变默认分支 HEAD 后，都会刷新或移除对应 section；没有轮询。
 - 会话开始时（含继承工作区选库的新会话）两个 section 即按当前开关生效；上下文压缩后的下一次模型尝试由 DSH 按当前活跃 section 重建系统头，两个 section 都会保留。修改文本/开关或切换选库后，下一个模型步骤的提示词组装、工具门控与步骤 pin 使用同一新选择。
@@ -94,7 +94,7 @@
 **从 npm 安装：**
 
 ```sh
-dsh plugin --profile <profile> add @trisetide/vicissitude-plume@0.4.1
+dsh plugin --profile <profile> add @trisetide/vicissitude-plume@0.4.2
 ```
 
 **从 GitHub 安装：**
@@ -151,7 +151,7 @@ dsh plugin --profile <profile> add link:/absolute/path/to/vicissitude-plume
 - **插件状态**：`stateDir` 下的 `repositories.json`、`credentials.json`、`session-bindings.json`、`workspace-defaults.json` 只保存配置、元数据和绑定，不保存访问令牌或密码。每个仓库的 `prompt: { text }` 保存在 `repositories.json`；每个会话的 `repoId`、`injectMemoryPrompt`、`injectOverview` 保存在 `session-bindings.json`；`workspace-defaults.json` 只保存 `repoId` 与时间，不保存开关，也不继承开关。总览内容不进入插件状态或 SQLite。
 - **凭据**：HTTPS 的 Token/密码只存在 DSH credentials 服务中；SSH 不保存密码，使用 ssh-agent。URL 中的账号信息会在显示和错误信息中脱敏。
 - **写入边界**：只有 `wiki_commit` 会写仓库；一个提交原子更新目标分支，非当前检出分支不触碰工作区。`wiki_lint` 和其他读取工具不修改页面。
-- **权限**：沿用 DSH 与本机文件系统权限，不建立额外角色系统。未选库的会话经会话级工具过滤隐藏并拒绝五个工具，但不改变其它插件的逐项开关。
+- **权限**：沿用 DSH 与本机文件系统权限，不建立额外角色系统。未选库的会话及其子代理经标准 `tools.restrict({ deny })` 隐藏并拒绝五个工具；选库后根会话及全部子代理解除本层拦截，但其它工具管理插件仍可独立禁用某个工具（掩码取交集）。
 - **范围**：不做跨仓库搜索/链接、自动 merge/rebase、force push 或自动身份配置；自动 fetch 与安全 fast-forward 只在上述四个触发点（启动自动拉、每回合首步 `agent/pre-step`、两个手动按钮）、`wiki_commit` 预检与 `retrySync` 时发生，且仅限本地 HEAD 是远端 HEAD 祖先的快进。远端分叉、fetch 认证/网络失败、dirty/untracked 工作区、校验失败和冲突都会停下并报告。除这些 Git 操作外，插件不接入额外网络服务、供应商 API 或轮询。
 - **停用与卸载**：注销五个全局工具、会话过滤、每个 live Agent 作用域的记忆提示词与短索引总览两个 section、事件/RPC 与界面入口；仓库文件、插件状态（含提示词配置与会话开关）与会话绑定保留，重新挂载后可继续使用。
 
@@ -167,7 +167,7 @@ pnpm run bundle
 
 - Host 入口为 `src/index.ts`；Host 代码位于 `src/repo/`、`src/session/`（含 `prompt-injection.ts`）、`src/wiki/`（含 `overview.ts`）、`src/service.ts`、`src/tools.ts`、`src/prompt.ts`。
 - Web Client 位于 `src/client/`；`pnpm run build` 编译 Host 到 `lib/`，`pnpm run bundle` 使用捆绑的 DSH Client 构建预设生成 `lib/client.js`。
-- 测试使用真实 Git 仓库、裸远程仓库、Cordis 上下文、真实 DSH ToolsService/AgentLoop 以及 jsdom 客户端交互；重点覆盖多仓库初始化、凭据、会话绑定与工具可见性、会话级双开关、真实 DSH `systemPrompt` 按 Agent 作用域注入记忆提示词与 Git 短索引总览（含缺失/空/归档、`wiki_commit` 刷新、默认分支切换、压缩后重建）与卸载清理、默认提示词迁移与校验、原子提交/恢复、多分支缓存与同步、双 clone 共用一个裸远程时的事件自动 fast-forward、DSH 启动自动拉取（含失败仓库隔离）、`pullRepo` 手动拉取（含 up-to-date 重建缓存、本地领先不 push、分叉/认证失败拒绝且仍确保缓存）、提交前远端预检、脏/untracked 工作区保护、浏览页/设置卡片“拉代码并重建索引”按钮的 busy/刷新/错误反馈、浏览页和设置弹窗。
+- 测试使用真实 Git 仓库、裸远程仓库、Cordis 上下文、真实 DSH ToolsService/AgentLoop 以及 jsdom 客户端交互；重点覆盖多仓库初始化、凭据、会话绑定与工具可见性（含子代理/孙代理沿 parentSession 继承根会话仓库、父切换联动及外部工具掩码叠加）、会话级双开关（含子代理继承）、真实 DSH `systemPrompt` 按 Agent 作用域注入记忆提示词与 Git 短索引总览（含缺失/空/归档、`wiki_commit` 刷新、默认分支切换、压缩后重建）与卸载清理、默认提示词迁移与校验、原子提交/恢复、多分支缓存与同步、双 clone 共用一个裸远程时的事件自动 fast-forward、DSH 启动自动拉取（含失败仓库隔离）、`pullRepo` 手动拉取（含 up-to-date 重建缓存、本地领先不 push、分叉/认证失败拒绝且仍确保缓存）、提交前远端预检、脏/untracked 工作区保护、浏览页/设置卡片“拉代码并重建索引”按钮的 busy/刷新/错误反馈、浏览页和设置弹窗。
 
 ## English
 

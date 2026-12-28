@@ -465,8 +465,8 @@ export class VicissitudePlumeService extends TypertRemoteService {
       const repoId = input.repoId === null ? null : nonEmptyString(input.repoId, 'repoId')
       if (repoId !== null) await this.manager.requireRecord(repoId)
       await this.bindings.setSessionRepo(sessionId, repoId)
-      await this.prompt.refreshSession(sessionId)
-      await this.gate.reconcileSession(sessionId)
+      await this.prompt.refreshAll()
+      await this.gate.reconcileAll()
       this.emitChange('session-repo-changed', { sessionId, repoId })
       return await this.getSessionRepo(sessionId)
     } catch (error: unknown) { fail(error) }
@@ -488,7 +488,7 @@ export class VicissitudePlumeService extends TypertRemoteService {
         ...(input.injectOverview === undefined ? {} : { injectOverview: input.injectOverview }),
       }
       await this.bindings.setSessionInjections(sessionId, patch)
-      await this.prompt.refreshSession(sessionId)
+      await this.prompt.refreshAll()
       this.emitChange('session-injection-changed', { sessionId, ...patch })
       return await this.getSessionRepo(sessionId)
     } catch (error: unknown) { fail(error) }

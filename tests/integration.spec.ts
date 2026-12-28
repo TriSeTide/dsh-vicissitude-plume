@@ -66,6 +66,34 @@ describe('real DSH ToolsService + Agent integration', () => {
         releaseExternal()
         expect(names(a4)).toContain('wiki_search')
 
+        // A subagent inherits the parent's Wiki tools with no own picker; nested subagents follow too.
+        const child = await harness.create(SessionId('it-a1-sub'), { provider: 'mock', model: 'mock' }, {
+          cwd: project, origin: 'subagent', parentSession: a1.session.id,
+        } as never)
+        await waitFor(() => names(child).includes('wiki_search'))
+        expect(names(child)).toEqual(expect.arrayContaining([...WIKI_TOOL_NAMES]))
+        expect((await service.getSessionRepo('it-a1-sub')).repoId).toBe(repoId)
+        const grandchild = await harness.create(SessionId('it-a1-sub-sub'), { provider: 'mock', model: 'mock' }, {
+          cwd: project, origin: 'subagent', parentSession: child.session.id,
+        } as never)
+        await waitFor(() => names(grandchild).includes('wiki_search'))
+        expect(names(grandchild)).toEqual(expect.arrayContaining([...WIKI_TOOL_NAMES]))
+
+        // An external tool-management mask on the child still intersects and releases cleanly.
+        const releaseChildExternal = child.ctx.tools.restrict({ deny: ['wiki_search'] })
+        expect(names(child)).not.toContain('wiki_search')
+        expect(names(child)).toContain('wiki_read')
+        releaseChildExternal()
+        expect(names(child)).toContain('wiki_search')
+
+        // Turning the parent off closes the whole tree; turning it on reopens it.
+        await service.setSessionRepo({ sessionId: 'it-a1', repoId: null })
+        expect(names(child)).not.toContain('wiki_search')
+        expect(names(grandchild)).not.toContain('wiki_search')
+        await service.setSessionRepo({ sessionId: 'it-a1', repoId })
+        expect(names(child)).toEqual(expect.arrayContaining([...WIKI_TOOL_NAMES]))
+        expect(names(grandchild)).toEqual(expect.arrayContaining([...WIKI_TOOL_NAMES]))
+
         // Execute all five tools through the real DSH tool pipeline.
         const signal = new AbortController().signal
         const step = ToolStep.capture(ctx.tools, a1)
@@ -137,6 +165,8 @@ describe('real DSH ToolsService + Agent integration', () => {
         // Switching to no repository hides the tools again for the next step.
         await service.setSessionRepo({ sessionId: 'it-a1', repoId: null })
         expect(names(a1)).not.toContain('wiki_search')
+        expect(names(child)).not.toContain('wiki_search')
+        expect(names(grandchild)).not.toContain('wiki_search')
       } finally {
         await fiber.dispose()
       }

@@ -37,6 +37,11 @@ export declare class ToolGate {
     reconcileAgent(agent: ScopedAgent): Promise<void>;
     /** Align a session's gate after a UI selection change. */
     reconcileSession(sessionId: string): Promise<void>;
+    /**
+     * Align every live Agent's gate. Used after a Session selection change so
+     * subagents whose effective binding follows that Session are updated too.
+     */
+    reconcileAll(): Promise<void>;
     /** Release all restrictions owned for a disposed agent. */
     forgetAgent(sessionId: string): void;
     /** Capture the repository selection at the start of a model step. */

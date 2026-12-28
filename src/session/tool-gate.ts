@@ -75,6 +75,14 @@ export class ToolGate {
     await this.reconcileAgent(agent)
   }
 
+  /**
+   * Align every live Agent's gate. Used after a Session selection change so
+   * subagents whose effective binding follows that Session are updated too.
+   */
+  async reconcileAll(): Promise<void> {
+    for (const agent of this.agents()) await this.reconcileAgent(agent)
+  }
+
   /** Release all restrictions owned for a disposed agent. */
   forgetAgent(sessionId: string): void {
     const release = this.restrictions.get(sessionId)
