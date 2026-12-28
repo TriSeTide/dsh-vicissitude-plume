@@ -25,8 +25,9 @@ interface SessionQueryLike {
 interface SessionControllerLike {
   list?(request: object, signal: AbortSignal): Promise<{ readonly items: readonly { readonly sessionId: string; readonly cwd?: string }[] }>
 }
-interface WorkspaceLike { readonly id: string; readonly path: string; readonly sessionIds: readonly string[] }
-interface WorkspaceRegistryLike { list(): WorkspaceLike[] }
+interface WorkspaceLike { readonly id: string; readonly defaultEnvironmentId: string; readonly sessionIds: readonly string[] }
+interface WorkspaceEnvironmentsLike { mainDirectory(id: string): string }
+interface WorkspaceRegistryLike { list(): WorkspaceLike[]; readonly environents: WorkspaceEnvironmentsLike }
 
 /** Normalize a path for workspace-key comparison. */
 export async function normalizeWorkspacePath(path: string): Promise<string> {
@@ -108,7 +109,9 @@ export class SessionLocator {
     if (cwd === undefined || cwd.trim() === '') return `session:${sessionId}`
     const normalized = await normalizeWorkspacePath(cwd)
     for (const workspace of workspaces) {
-      const workspacePath = await normalizeWorkspacePath(workspace.path)
+      let directory: string
+      try { directory = registry!.environents.mainDirectory(workspace.defaultEnvironmentId) } catch { continue }
+      const workspacePath = await normalizeWorkspacePath(directory)
       if (workspacePath === normalized) return `workspace:${workspace.id}`
     }
     return `path:${normalized}`

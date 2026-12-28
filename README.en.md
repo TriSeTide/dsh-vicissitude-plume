@@ -82,7 +82,7 @@ The authoritative text is `wiki/**.md` in the repository and the history is in G
 
 | Dependency | Version or note |
 |---|---|
-| DSH | `^0.3.0-rc.4` |
+| DSH | `^0.4.0-rc.1` |
 | Node.js | `^24.22.3 || >=26.13.1` (uses built-in `node:sqlite`) |
 | Git CLI | A working `git`; configure `user.name` and `user.email` for the repository or globally before committing |
 | Remote authentication | HTTPS uses the DSH credentials service or system Git credential helpers; SSH uses ssh-agent |

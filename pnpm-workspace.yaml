@@ -5,3 +5,5 @@ packages:
 nodeLinker: hoisted
 autoInstallPeers: true
 onlyBuiltDependencies: []
+allowBuilds:
+  '@deepseek-ai/dsh-subprocess-local': true

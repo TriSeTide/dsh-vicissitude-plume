@@ -82,7 +82,7 @@
 
 | 依赖 | 版本或说明 |
 |---|---|
-| DSH | `^0.3.0-rc.4` |
+| DSH | `^0.4.0-rc.1` |
 | Node.js | `^24.22.3 || >=26.13.1`（使用内置 `node:sqlite`） |
 | Git CLI | 可用的 `git`；提交前需为仓库或全局配置 `user.name` 和 `user.email` |
 | 远程仓库认证 | HTTPS 使用 DSH 凭据或系统 Git 凭据助手；SSH 使用 ssh-agent |

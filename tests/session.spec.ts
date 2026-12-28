@@ -9,11 +9,20 @@ import { SessionBindings } from '../src/session/bindings.ts'
 import { SessionLocator } from '../src/session/locator.ts'
 import { WIKI_TOOL_NAMES } from '../src/types.ts'
 
-interface FakeWorkspace { id: string; path: string; sessionIds: string[] }
+interface FakeWorkspace { id: string; defaultEnvironmentId: string; path: string; sessionIds: string[] }
 
 function provideWorkspace(ctx: Context, workspaces: FakeWorkspace[], sessions: Record<string, string>, createdAt: Record<string, number> = {}): void {
   const provide = (ctx as unknown as { provide(key: string, value: unknown): void }).provide.bind(ctx)
-  provide('workspaceRegistry', { list: () => workspaces })
+  provide('workspaceRegistry', {
+    list: () => workspaces,
+    environents: {
+      mainDirectory: (id: string) => {
+        const found = workspaces.find(workspace => workspace.defaultEnvironmentId === id)
+        if (found === undefined) throw new Error(`workspace environment not found: ${id}`)
+        return found.path
+      },
+    },
+  })
   provide('sessions', { get: (id: string) => sessions[id] === undefined ? undefined : { id, header: { cwd: sessions[id], createdAt: createdAt[id] } } })
 }
 
@@ -26,8 +35,8 @@ describe('session repository selection and workspace inheritance (AC-03)', () =>
     const projectA = join(h.root, 'project-a')
     const projectB = join(h.root, 'project-b')
     const workspaces: FakeWorkspace[] = [
-      { id: 'ws-1', path: projectA, sessionIds: ['old1', 'old2', 'n1', 'n2', 'n4', 'n5'] },
-      { id: 'ws-2', path: projectB, sessionIds: ['n3'] },
+      { id: 'ws-1', defaultEnvironmentId: 'env-1', path: projectA, sessionIds: ['old1', 'old2', 'n1', 'n2', 'n4', 'n5'] },
+      { id: 'ws-2', defaultEnvironmentId: 'env-2', path: projectB, sessionIds: ['n3'] },
     ]
     const sessions: Record<string, string> = { old1: projectA, old2: projectA, n1: projectA, n2: projectA, n3: projectB, n4: projectA, n5: projectA }
     const createdAt: Record<string, number> = { old1: 1, old2: 1, n1: future, n2: future, n3: future, n4: future, n5: future }
@@ -67,7 +76,7 @@ describe('session repository selection and workspace inheritance (AC-03)', () =>
     const h = await createHarness()
     onTestFinished(h.cleanup)
     const repo = await h.manager.addRepository({ name: 'Wiki', location: join(h.root, 'wiki-repo') })
-    provideWorkspace(h.ctx, [{ id: 'ws-restart', path: join(h.root, 'restart-project'), sessionIds: ['r1'] }], {})
+    provideWorkspace(h.ctx, [{ id: 'ws-restart', defaultEnvironmentId: 'env-restart', path: join(h.root, 'restart-project'), sessionIds: ['r1'] }], {})
     await h.bindings.ensure('r1')
     await h.bindings.setSessionRepo('r1', repo.repoId)
     const reStore = new StateStore(h.stateDir)
@@ -101,7 +110,7 @@ describe('global tools and session-scoped eligibility gate (AC-04)', () => {
     const h = await createHarness()
     onTestFinished(h.cleanup)
     const repo = await h.manager.addRepository({ name: 'Wiki', location: join(h.root, 'wiki-repo') })
-    provideWorkspace(h.ctx, [{ id: 'ws-gate', path: '/gate-project', sessionIds: ['g1'] }], {})
+    provideWorkspace(h.ctx, [{ id: 'ws-gate', defaultEnvironmentId: 'env-gate', path: '/gate-project', sessionIds: ['g1'] }], {})
     const fake = fakeAgent('g1', '/gate-project')
     ;(h.ctx as unknown as { provide(key: string, value: unknown): void }).provide('agents', { list: () => [fake.agent] })
     await h.gate.start()
@@ -122,7 +131,7 @@ describe('global tools and session-scoped eligibility gate (AC-04)', () => {
     const h = await createHarness()
     onTestFinished(h.cleanup)
     const repo = await h.manager.addRepository({ name: 'Wiki', location: join(h.root, 'wiki-repo') })
-    provideWorkspace(h.ctx, [{ id: 'ws-step', path: '/step-project', sessionIds: ['st1'] }], {})
+    provideWorkspace(h.ctx, [{ id: 'ws-step', defaultEnvironmentId: 'env-step', path: '/step-project', sessionIds: ['st1'] }], {})
     expect(await h.gate.repoForCall('st1', false)).toBeNull()
     await h.gate.pinStep('st1', 1, 1)
     expect(await h.gate.repoForCall('st1', true)).toBeNull()
@@ -144,7 +153,7 @@ describe('service RPC surface and repo deletion availability (AC-03, AC-05)', ()
     const future = Date.now() + 60_000
     const rpcSessions: Record<string, string> = { u1: '/rpc-project', u2: '/rpc-project' }
     const rpcCreatedAt: Record<string, number> = { u1: 1, u2: 1 }
-    const rpcWorkspaces: FakeWorkspace[] = [{ id: 'ws-rpc', path: '/rpc-project', sessionIds: ['u1', 'u2'] }]
+    const rpcWorkspaces: FakeWorkspace[] = [{ id: 'ws-rpc', defaultEnvironmentId: 'env-rpc', path: '/rpc-project', sessionIds: ['u1', 'u2'] }]
     provideWorkspace(ctx, rpcWorkspaces, rpcSessions, rpcCreatedAt)
     const service = new VicissitudePlumeService(ctx, { stateDir })
     await service.store.ready
@@ -179,7 +188,7 @@ describe('service RPC surface and repo deletion availability (AC-03, AC-05)', ()
     await expect(service.toolRead('u1', false, { ref: commit.pages[0]!.pageId }, signal)).rejects.toMatchObject({ code: 'WIKI_REPO_UNAVAILABLE' })
     // A fresh service over the same state directory restores the selection.
     const ctx2 = new Context()
-    provideWorkspace(ctx2, [{ id: 'ws-rpc', path: '/rpc-project', sessionIds: ['u1', 'u2', 'u3'] }], rpcSessions, rpcCreatedAt)
+    provideWorkspace(ctx2, [{ id: 'ws-rpc', defaultEnvironmentId: 'env-rpc', path: '/rpc-project', sessionIds: ['u1', 'u2', 'u3'] }], rpcSessions, rpcCreatedAt)
     const service2 = new VicissitudePlumeService(ctx2, { stateDir })
     await service2.store.ready
     expect((await service2.getSessionRepo('u1')).repoId).toBe(repoId)
