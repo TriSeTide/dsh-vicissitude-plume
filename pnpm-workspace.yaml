@@ -7,3 +7,6 @@ autoInstallPeers: true
 onlyBuiltDependencies: []
 allowBuilds:
   '@deepseek-ai/dsh-subprocess-local': true
+  koffi: false
+  node-pty: false
+  protobufjs: false
