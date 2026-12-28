@@ -28,6 +28,7 @@ jobs:
       - run: pnpm run typecheck
       - run: pnpm test
       - run: pnpm run build
+      - run: pnpm run bundle
       - name: Configure npm token fallback
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
